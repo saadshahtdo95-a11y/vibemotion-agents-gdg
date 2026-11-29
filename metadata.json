@@ -1,0 +1,6 @@
+{
+  "name": "VibeMotion Studio",
+  "description": "Production-grade dark-mode 2D code-driven motion graphics studio with deterministic 30 FPS procedural scene rendering, After Effects motion curve editor, multi-scene timeline, and Gemini AI prompt director.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
