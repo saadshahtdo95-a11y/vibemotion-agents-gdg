@@ -5,7 +5,7 @@ export const INITIAL_DEMO_SCENES: MotionScene[] = [
     id: 'scene-launch-hook',
     title: '01 · Product Launch Hook',
     durationInFrames: 150,
-    backgroundColor: '#090A0F',
+    backgroundColor: '#0B0C10',
     layers: [
       {
         id: 'layer-s1-logo',
@@ -15,7 +15,7 @@ export const INITIAL_DEMO_SCENES: MotionScene[] = [
         endFrame: 150,
         props: {
           text: 'VibeMotion Studio',
-          subtext: 'DETERMINISTIC 30 FPS MOTION ENGINE',
+          subtext: 'MOTION DESIGN STUDIO',
           color: '#FFFFFF',
           accentColor: '#6366F1',
           fontSize: 52,
@@ -70,7 +70,7 @@ export const INITIAL_DEMO_SCENES: MotionScene[] = [
     id: 'scene-q4-telemetry',
     title: '02 · Q4 SaaS Telemetry',
     durationInFrames: 150,
-    backgroundColor: '#090A0F',
+    backgroundColor: '#0B0C10',
     layers: [
       {
         id: 'layer-s2-chart',
@@ -166,7 +166,7 @@ export const INITIAL_DEMO_SCENES: MotionScene[] = [
     id: 'scene-customer-roi',
     title: '03 · Customer Momentum',
     durationInFrames: 150,
-    backgroundColor: '#090A0F',
+    backgroundColor: '#0B0C10',
     layers: [
       {
         id: 'layer-s3-chat',
@@ -239,7 +239,7 @@ export const INITIAL_BRAND_KIT: BrandKit = {
   name: 'VibeMotion Core Dark',
   primaryColor: '#6366F1',
   accentColor: '#10B981',
-  surfaceColor: '#090A0F',
+  surfaceColor: '#0B0C10',
   textColor: '#F8FAFC',
 };
 

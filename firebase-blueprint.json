@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "Publicly shareable VibeMotion Studio 2D procedural motion graphics project containing multi-scene vector JSON graphs and brand kit settings. Contains no private PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Unique shareable project document identifier."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Human-readable project title."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the creator who owns write/delete permissions."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name of the project author."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16", "1:1"],
+          "description": "Canvas output aspect ratio."
+        },
+        "languageMode": {
+          "type": "string",
+          "enum": ["en", "ur-rtl", "bilingual"],
+          "description": "Active typography and Pakistan Local SME language mode."
+        },
+        "sceneCount": {
+          "type": "integer",
+          "description": "Number of scenes in the project."
+        },
+        "totalFrames": {
+          "type": "integer",
+          "description": "Total duration across all scenes at 30 FPS."
+        },
+        "scenes": {
+          "type": "array",
+          "description": "Native Firestore array of deterministic MotionScene maps."
+        },
+        "brandKit": {
+          "type": "object",
+          "description": "Native Firestore map of BrandKit color palette tokens."
+        },
+        "agentSummary": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional summary from the 3-Agent pipeline QA trace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when project was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "ownerId",
+        "ownerName",
+        "aspectRatio",
+        "languageMode",
+        "sceneCount",
+        "totalFrames",
+        "scenes",
+        "brandKit",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Saved and shareable VibeMotion Studio projects. Publicly readable for ?project=<id> judge showcase links; authenticated owner-only writes and deletes."
+    }
+  }
+}

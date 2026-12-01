@@ -45,6 +45,156 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+const URDU_SCRIPT_REGEX = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+function isUrduText(text?: string | null): boolean {
+  if (!text) return false;
+  return URDU_SCRIPT_REGEX.test(text);
+}
+
+function isLayerRtl(layer: MotionLayer, sampleText?: string): boolean {
+  if (layer.props.textDirection === 'rtl' || layer.props.fontFamily === 'urdu') {
+    return true;
+  }
+  return isUrduText(sampleText ?? layer.props.text);
+}
+
+function buildFontString(
+  weight: number,
+  sizePx: number,
+  urdu: boolean,
+  mono = false
+): string {
+  const rounded = Math.max(10, Math.round(sizePx));
+  if (urdu) {
+    return `${weight} ${rounded}px "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif`;
+  }
+  if (mono) {
+    return `${weight} ${rounded}px "JetBrains Mono", monospace`;
+  }
+  return `${weight} ${rounded}px "Plus Jakarta Sans", sans-serif`;
+}
+
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+function drawSynchronizedCaptions(
+  ctx: CanvasRenderingContext2D,
+  scene: MotionScene,
+  frame: number,
+  width: number,
+  height: number,
+  unit: number
+) {
+  const captions = scene.captions;
+  if (!captions || captions.length === 0) return;
+
+  const active = captions.find(
+    (cap) => frame >= cap.startFrame && frame <= cap.endFrame
+  );
+  if (!active || !active.text?.trim()) return;
+
+  const localF = frame - active.startFrame;
+  const remainF = active.endFrame - frame;
+  const fadeAlpha = Math.min(1, localF / 6, remainF / 6);
+  const slideY = (1 - Math.min(1, localF / 8)) * 12 * unit;
+
+  const isUrdu = active.direction === 'rtl' || isUrduText(active.text);
+  const hasSecondary = Boolean(active.secondaryText && active.secondaryText.trim());
+  const secondaryUrdu = isUrduText(active.secondaryText);
+
+  const mainFontSize = (isUrdu ? 30 : 28) * unit;
+  const secFontSize = (secondaryUrdu ? 20 : 19) * unit;
+  const maxBoxW = width * 0.86;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, fadeAlpha));
+  ctx.direction = isUrdu ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(600, mainFontSize, isUrdu);
+  const mainLines = wrapTextLines(ctx, active.text.trim(), maxBoxW - 64 * unit).slice(0, 2);
+
+  let measuredW = 0;
+  for (const l of mainLines) {
+    measuredW = Math.max(measuredW, ctx.measureText(l).width);
+  }
+  if (hasSecondary && active.secondaryText) {
+    ctx.font = buildFontString(500, secFontSize, secondaryUrdu);
+    measuredW = Math.max(
+      measuredW,
+      Math.min(maxBoxW - 64 * unit, ctx.measureText(active.secondaryText.trim()).width)
+    );
+  }
+
+  const lineH = mainFontSize * (isUrdu ? 1.85 : 1.32);
+  const secH = hasSecondary ? secFontSize * (secondaryUrdu ? 1.7 : 1.35) + 6 * unit : 0;
+  const padX = 34 * unit;
+  const padY = (isUrdu ? 18 : 14) * unit;
+  const boxW = Math.min(maxBoxW, Math.max(320 * unit, measuredW + padX * 2));
+  const boxH = mainLines.length * lineH + secH + padY * 2;
+  const boxX = (width - boxW) / 2;
+  const boxY = height - boxH - 42 * unit + slideY;
+
+  // WCAG AA High-Contrast Scrim (>13:1 contrast with #F8FAFC)
+  ctx.fillStyle = 'rgba(9, 10, 15, 0.88)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 1.5 * unit;
+  roundRectPath(ctx, boxX, boxY, boxW, boxH, 16 * unit);
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle emerald accessibility accent bar on leading edge
+  ctx.fillStyle = '#10B981';
+  roundRectPath(
+    ctx,
+    isUrdu ? boxX + boxW - 6 * unit : boxX + 2 * unit,
+    boxY + 12 * unit,
+    4 * unit,
+    boxH - 24 * unit,
+    2 * unit
+  );
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.direction = isUrdu ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(600, mainFontSize, isUrdu);
+  ctx.fillStyle = '#F8FAFC';
+
+  mainLines.forEach((line, idx) => {
+    const ty = boxY + padY + lineH * idx + lineH / 2;
+    ctx.fillText(line, width / 2, ty, boxW - padX * 1.6);
+  });
+
+  if (hasSecondary && active.secondaryText) {
+    ctx.direction = secondaryUrdu ? 'rtl' : 'ltr';
+    ctx.font = buildFontString(500, secFontSize, secondaryUrdu);
+    ctx.fillStyle = '#CBD5E1';
+    const sy = boxY + padY + mainLines.length * lineH + secH / 2 + 2 * unit;
+    ctx.fillText(active.secondaryText.trim(), width / 2, sy, boxW - padX * 1.6);
+  }
+
+  ctx.restore();
+}
+
 /**
  * Computes exact bounding box in logical canvas coordinates (0..canvasWidth, 0..canvasHeight)
  * factoring in the uncompressed 0%–250% motion curve value at `frame`.
@@ -143,8 +293,10 @@ export function renderSceneAtFrame(
   scene: MotionScene,
   frame: number,
   width: number,
-  height: number
+  height: number,
+  options?: { showCaptions?: boolean }
 ): LayerBoundingBox[] {
+  const showCaptions = options?.showCaptions ?? true;
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
@@ -199,7 +351,7 @@ export function renderSceneAtFrame(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   } else {
-    ctx.fillStyle = scene.backgroundColor || '#090A0F';
+    ctx.fillStyle = scene.backgroundColor || '#0B0C10';
     ctx.fillRect(0, 0, width, height);
 
     const primaryAccent = scene.layers[0]?.props.accentColor || '#6366F1';
@@ -211,9 +363,9 @@ export function renderSceneAtFrame(
       height * 0.5,
       Math.max(width, height) * 0.7
     );
-    bgGlow.addColorStop(0, hexToRgba(primaryAccent, 0.13));
-    bgGlow.addColorStop(0.55, hexToRgba(primaryAccent, 0.04));
-    bgGlow.addColorStop(1, 'rgba(9, 10, 15, 0)');
+    bgGlow.addColorStop(0, hexToRgba(primaryAccent, 0.09));
+    bgGlow.addColorStop(0.55, hexToRgba(primaryAccent, 0.03));
+    bgGlow.addColorStop(1, 'rgba(11, 12, 16, 0)');
     ctx.fillStyle = bgGlow;
     ctx.fillRect(0, 0, width, height);
   }
@@ -262,6 +414,7 @@ export function renderSceneAtFrame(
         opacity: 1,
         color: layer.props.accentColor,
         blur: 0,
+        drawProgress: 1,
       },
       layer.motionCurve
     );
@@ -338,6 +491,11 @@ export function renderSceneAtFrame(
     }
 
     ctx.restore();
+  }
+
+  // 3. Synchronized WCAG AA Bottom Kinetic Captions (Agent 3)
+  if (showCaptions) {
+    drawSynchronizedCaptions(ctx, scene, frame, width, height, unit);
   }
 
   ctx.restore();
@@ -417,6 +575,7 @@ function drawFreeformElement(
       opacity: el.opacity ?? 1,
       color: el.color || layer.props.accentColor || '#6366F1',
       blur: 0,
+      drawProgress: el.drawProgress ?? 1,
     },
     layer.motionCurve
   );
@@ -436,10 +595,16 @@ function drawFreeformElement(
   const fillCol = kf.color;
   const strokeCol = el.strokeColor || fillCol;
   const strokeW = (el.strokeWidth ?? 2.5) * unit;
+  const drawProg = Math.max(0, Math.min(1, kf.drawProgress));
+  const fillAlpha = el.fillOpacity !== undefined ? Math.max(0, Math.min(1, el.fillOpacity)) : 0.22;
 
   if (el.glow && el.glow > 0) {
-    ctx.shadowColor = hexToRgba(fillCol, 0.65);
-    ctx.shadowBlur = el.glow * unit;
+    ctx.shadowColor = hexToRgba(fillCol, 0.35);
+    ctx.shadowBlur = Math.min(18, el.glow) * unit;
+  }
+
+  if (el.dashed) {
+    ctx.setLineDash([8 * unit, 6 * unit]);
   }
 
   switch (el.kind) {
@@ -484,9 +649,11 @@ function drawFreeformElement(
       ctx.lineWidth = Math.max(1.2 * unit, strokeW * 0.6);
       ctx.stroke();
       if (el.text) {
+        const cardUrdu = isUrduText(el.text) || isLayerRtl(layer, el.text);
         ctx.shadowBlur = 0;
+        ctx.direction = cardUrdu ? 'rtl' : 'ltr';
         ctx.fillStyle = '#F8FAFC';
-        ctx.font = `600 ${(el.fontSize ?? 24) * unit}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = buildFontString(600, (el.fontSize ?? 24) * unit, cardUrdu);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(el.text, 0, 0, w - 32 * unit);
@@ -494,23 +661,99 @@ function drawFreeformElement(
       break;
     }
 
-    case 'polygon': {
-      const sides = Math.max(3, Math.min(12, Math.round(el.sides ?? 6)));
-      const r = (el.radius ?? 95) * unit;
+    case 'rect': {
+      const w = (el.width ?? 160) * unit;
+      const h = (el.height ?? 160) * unit;
+      const effH = h * Math.max(0.02, drawProg);
       ctx.beginPath();
-      for (let i = 0; i < sides; i++) {
-        const ang = (i / sides) * Math.PI * 2 - Math.PI / 2;
-        const px = Math.cos(ang) * r;
-        const py = Math.sin(ang) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      ctx.rect(-w / 2, -h / 2, w, effH);
+      if (fillAlpha > 0) {
+        ctx.fillStyle = hexToRgba(fillCol, fillAlpha);
+        ctx.fill();
       }
-      ctx.closePath();
-      ctx.fillStyle = hexToRgba(fillCol, 0.22);
-      ctx.fill();
       ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = strokeW;
+      ctx.lineWidth = Math.max(1.5 * unit, strokeW);
+      ctx.lineJoin = 'round';
       ctx.stroke();
+      if (el.text) {
+        const rectUrdu = isUrduText(el.text) || isLayerRtl(layer, el.text);
+        ctx.shadowBlur = 0;
+        ctx.setLineDash([]);
+        ctx.direction = rectUrdu ? 'rtl' : 'ltr';
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = buildFontString(700, (el.fontSize ?? 28) * unit, rectUrdu, !rectUrdu);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(el.text, 0, -h / 2 + effH / 2, Math.max(40 * unit, w - 16 * unit));
+      }
+      break;
+    }
+
+    case 'polygon': {
+      if (el.points && el.points.length >= 3) {
+        const pts = el.points.map((pt) => ({ x: pt.x * unit, y: pt.y * unit }));
+        // Fill closed shape scaled smoothly by drawProgress
+        if (fillAlpha > 0 && drawProg > 0.1) {
+          ctx.save();
+          ctx.globalAlpha *= drawProg;
+          ctx.beginPath();
+          pts.forEach((p, idx) => {
+            if (idx === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = hexToRgba(fillCol, fillAlpha);
+          ctx.fill();
+          ctx.restore();
+        }
+        // Trace perimeter up to drawProgress
+        const segs: Array<{ x1: number; y1: number; x2: number; y2: number; len: number }> = [];
+        let totalLen = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const p1 = pts[i];
+          const p2 = pts[(i + 1) % pts.length];
+          const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+          segs.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, len });
+          totalLen += len;
+        }
+        let remaining = totalLen * drawProg;
+        ctx.beginPath();
+        for (let i = 0; i < segs.length && remaining > 0; i++) {
+          const seg = segs[i];
+          if (i === 0) ctx.moveTo(seg.x1, seg.y1);
+          if (remaining >= seg.len) {
+            ctx.lineTo(seg.x2, seg.y2);
+            remaining -= seg.len;
+          } else {
+            const ratio = seg.len > 0 ? remaining / seg.len : 0;
+            ctx.lineTo(seg.x1 + (seg.x2 - seg.x1) * ratio, seg.y1 + (seg.y2 - seg.y1) * ratio);
+            remaining = 0;
+          }
+        }
+        if (drawProg >= 0.999) ctx.closePath();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = Math.max(2 * unit, strokeW);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      } else {
+        const sides = Math.max(3, Math.min(12, Math.round(el.sides ?? 6)));
+        const r = (el.radius ?? 95) * unit;
+        ctx.beginPath();
+        for (let i = 0; i < sides; i++) {
+          const ang = (i / sides) * Math.PI * 2 - Math.PI / 2;
+          const px = Math.cos(ang) * r;
+          const py = Math.sin(ang) * r;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(fillCol, fillAlpha);
+        ctx.fill();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = strokeW;
+        ctx.stroke();
+      }
       break;
     }
 
@@ -533,15 +776,85 @@ function drawFreeformElement(
       break;
     }
 
-    case 'line': {
-      const w = (el.width ?? 340) * unit;
+    case 'line':
+    case 'arrow': {
+      const hasEndpoints = el.x2 !== undefined || el.y2 !== undefined;
+      const sx = hasEndpoints ? 0 : -((el.width ?? 340) * unit) / 2;
+      const sy = 0;
+      const exFull = hasEndpoints ? (el.x2 ?? 0) * unit : ((el.width ?? 340) * unit) / 2;
+      const eyFull = hasEndpoints ? (el.y2 ?? 0) * unit : 0;
+      const ex = sx + (exFull - sx) * drawProg;
+      const ey = sy + (eyFull - sy) * drawProg;
+
       ctx.beginPath();
-      ctx.moveTo(-w / 2, 0);
-      ctx.lineTo(w / 2, 0);
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
       ctx.strokeStyle = strokeCol;
       ctx.lineWidth = Math.max(2 * unit, strokeW);
       ctx.lineCap = 'round';
       ctx.stroke();
+
+      if (el.kind === 'arrow' && drawProg > 0.15) {
+        const angle = Math.atan2(ey - sy, ex - sx);
+        const headLen = Math.max(10 * unit, strokeW * 3.8);
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(
+          ex - headLen * Math.cos(angle - Math.PI / 6),
+          ey - headLen * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.lineTo(
+          ex - headLen * Math.cos(angle + Math.PI / 6),
+          ey - headLen * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.closePath();
+        ctx.fillStyle = strokeCol;
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'arc': {
+      const r = (el.radius ?? 80) * unit;
+      const startDeg = el.startAngle ?? 0;
+      const endDeg = el.endAngle ?? 90;
+      const startRad = (startDeg * Math.PI) / 180;
+      const sweepRad = ((endDeg - startDeg) * drawProg * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4, r), startRad, startRad + sweepRad, sweepRad < 0);
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(2 * unit, strokeW);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      break;
+    }
+
+    case 'math-badge': {
+      const formula = el.text || 'a² + b² = c²';
+      const fSize = (el.fontSize ?? 30) * unit;
+      const isUrdu = isUrduText(formula);
+      ctx.setLineDash([]);
+      ctx.direction = isUrdu ? 'rtl' : 'ltr';
+      ctx.font = buildFontString(700, fSize, isUrdu, !isUrdu);
+      const textW = ctx.measureText(formula).width;
+      const padX = 24 * unit;
+      const padY = 14 * unit;
+      const boxW = Math.max((el.width ?? 0) * unit, textW + padX * 2);
+      const boxH = Math.max((el.height ?? 0) * unit, fSize * (isUrdu ? 1.8 : 1.35) + padY * 2);
+
+      roundRectPath(ctx, -boxW / 2, -boxH / 2, boxW, boxH, 10 * unit);
+      ctx.fillStyle = 'rgba(18, 20, 27, 0.96)';
+      ctx.fill();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(1.5 * unit, strokeW * 0.7);
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#F8FAFC';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formula, 0, 0, boxW - padX);
       break;
     }
 
@@ -618,12 +931,15 @@ function drawFreeformElement(
     }
 
     case 'text': {
+      const textVal = el.text || layer.props.text || 'Custom Vector';
+      const elUrdu = isUrduText(textVal) || isLayerRtl(layer, textVal);
       const fSize = (el.fontSize ?? 48) * unit;
-      ctx.font = `700 ${fSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.direction = elUrdu ? 'rtl' : 'ltr';
+      ctx.font = buildFontString(700, fSize, elUrdu);
       ctx.fillStyle = fillCol;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(el.text || layer.props.text || 'Custom Vector', 0, 0);
+      ctx.fillText(textVal, 0, 0, 960 * unit);
       break;
     }
   }
@@ -647,17 +963,21 @@ function drawFreeformGroup(
   // If the layer also has top-level text and no explicit text element, render a crisp centerpiece title
   const hasTextChild = elements.some((e) => e.kind === 'text');
   if (!hasTextChild && layer.props.text) {
+    const titleUrdu = isLayerRtl(layer, layer.props.text);
     const fSize = (layer.props.fontSize || 54) * unit;
-    ctx.font = `700 ${fSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.direction = titleUrdu ? 'rtl' : 'ltr';
+    ctx.font = buildFontString(700, fSize, titleUrdu);
     ctx.fillStyle = layer.props.color || '#F8FAFC';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(layer.props.text, 0, 0);
+    ctx.fillText(layer.props.text, 0, 0, 920 * unit);
 
     if (layer.props.subtext) {
-      ctx.font = `500 ${Math.round(fSize * 0.36)}px "Plus Jakarta Sans", sans-serif`;
+      const subUrdu = isUrduText(layer.props.subtext);
+      ctx.direction = subUrdu ? 'rtl' : 'ltr';
+      ctx.font = buildFontString(500, Math.round(fSize * 0.36), subUrdu);
       ctx.fillStyle = '#CBD5E1';
-      ctx.fillText(layer.props.subtext, 0, fSize * 0.85);
+      ctx.fillText(layer.props.subtext, 0, fSize * (titleUrdu ? 1.25 : 0.85), 900 * unit);
     }
   }
 }
@@ -670,11 +990,101 @@ function drawKineticText(
   unit: number
 ) {
   const fSize = (layer.props.fontSize || 72) * unit;
-  const words = (layer.props.text || 'Motion Crafted by Code').trim().split(/\s+/);
+  const rawText = (layer.props.text || 'Motion Crafted by Code').trim();
   const color = layer.props.color || '#F8FAFC';
   const accent = layer.props.accentColor || '#6366F1';
+  const isUrdu = isLayerRtl(layer, rawText);
+  const unitCurve = { ...layer.motionCurve, targetPeak: 1.0, cp1y: undefined, cp2y: undefined };
 
-  ctx.font = `700 ${fSize}px "Plus Jakarta Sans", sans-serif`;
+  // Dedicated RTL Nastaliq Renderer: preserves cursive ligatures & uses generous 1.85x line height
+  if (isUrdu) {
+    ctx.save();
+    ctx.direction = 'rtl';
+    ctx.font = buildFontString(700, fSize, true);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const maxLineW = 900 * unit;
+    const rtlLines = wrapTextLines(ctx, rawText, maxLineW);
+    const lineHeight = fSize * 1.85;
+    const totalH = rtlLines.length * lineHeight;
+    const startY = -totalH / 2 + lineHeight / 2 - (layer.props.subtext ? 28 * unit : 0);
+
+    rtlLines.forEach((line, idx) => {
+      const delay = (idx / Math.max(1, rtlLines.length)) * 0.32;
+      const lineRaw = Math.max(0, Math.min(1, (rawProgress - delay) / (1 - delay * 0.6)));
+      const lineEased = evaluateMotionCurve(unitCurve, lineRaw);
+      const slideY = (1 - Math.min(1.18, lineEased)) * 36 * unit;
+      const alpha = Math.max(0, Math.min(1, lineRaw * 2.6));
+      const ly = startY + idx * lineHeight;
+
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      ctx.translate(0, ly + slideY);
+
+      if (idx === rtlLines.length - 1 && rtlLines.length > 1) {
+        const lw = Math.min(maxLineW, ctx.measureText(line).width);
+        const padX = 24 * unit;
+        const padY = 12 * unit;
+        ctx.fillStyle = hexToRgba(accent, 0.22);
+        ctx.strokeStyle = hexToRgba(accent, 0.68);
+        ctx.lineWidth = 1.5 * unit;
+        roundRectPath(
+          ctx,
+          -lw / 2 - padX,
+          -lineHeight * 0.42 - padY / 2,
+          lw + padX * 2,
+          lineHeight * 0.84 + padY,
+          14 * unit
+        );
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+      } else {
+        ctx.fillStyle = color;
+      }
+
+      ctx.fillText(line, 0, 0, maxLineW);
+      ctx.restore();
+    });
+
+    if (layer.props.subtext) {
+      const subUrdu = isUrduText(layer.props.subtext);
+      const subRaw = Math.max(0, Math.min(1, (rawProgress - 0.28) / 0.72));
+      const subEased = evaluateMotionCurve(unitCurve, subRaw);
+      ctx.save();
+      ctx.globalAlpha *= Math.min(1, subRaw * 2);
+      ctx.direction = subUrdu ? 'rtl' : 'ltr';
+      ctx.font = buildFontString(500, Math.round(fSize * (subUrdu ? 0.42 : 0.36)), subUrdu);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        layer.props.subtext,
+        0,
+        startY + rtlLines.length * lineHeight + 18 * unit + (1 - Math.min(1.1, subEased)) * 18 * unit,
+        maxLineW
+      );
+      ctx.restore();
+    }
+
+    const barW = Math.max(0, Math.min(1.2, normEased)) * 200 * unit;
+    ctx.fillStyle = accent;
+    roundRectPath(
+      ctx,
+      -barW / 2,
+      startY + rtlLines.length * lineHeight + (layer.props.subtext ? 62 * unit : 16 * unit),
+      barW,
+      4 * unit,
+      2 * unit
+    );
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  const words = rawText.split(/\s+/);
+  ctx.direction = 'ltr';
+  ctx.font = buildFontString(700, fSize, false);
   ctx.textBaseline = 'middle';
 
   const spaceW = ctx.measureText(' ').width;
@@ -698,7 +1108,6 @@ function drawKineticText(
   const totalTextH = lines.length * lineHeight;
   const startY = -totalTextH / 2 + lineHeight / 2 - (layer.props.subtext ? 22 * unit : 0);
   const totalWords = Math.max(1, words.length);
-  const unitCurve = { ...layer.motionCurve, targetPeak: 1.0, cp1y: undefined, cp2y: undefined };
 
   lines.forEach((line, lineIdx) => {
     const lineTotalW =
@@ -757,11 +1166,13 @@ function drawKineticText(
   });
 
   if (layer.props.subtext) {
+    const subUrdu = isUrduText(layer.props.subtext);
     const subRaw = Math.max(0, Math.min(1, (rawProgress - 0.28) / 0.72));
     const subEased = evaluateMotionCurve(unitCurve, subRaw);
     ctx.save();
     ctx.globalAlpha *= Math.min(1, subRaw * 2);
-    ctx.font = `500 ${Math.round(fSize * 0.34)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.direction = subUrdu ? 'rtl' : 'ltr';
+    ctx.font = buildFontString(500, Math.round(fSize * (subUrdu ? 0.42 : 0.34)), subUrdu);
     ctx.fillStyle = 'rgba(203, 213, 225, 0.88)';
     ctx.textAlign = 'center';
     ctx.fillText(
@@ -809,10 +1220,13 @@ function drawSocialReelHook(
     ctx.restore();
   }
 
-  const badgeText = (layer.props.subtext || 'STOP SCROLLING · WATCH THIS').toUpperCase();
-  ctx.font = `600 ${Math.round(18 * unit)}px "JetBrains Mono", monospace`;
+  const badgeRaw = layer.props.subtext || 'STOP SCROLLING · WATCH THIS';
+  const badgeUrdu = isUrduText(badgeRaw);
+  const badgeText = badgeUrdu ? badgeRaw : badgeRaw.toUpperCase();
+  ctx.direction = badgeUrdu ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(600, (badgeUrdu ? 20 : 18) * unit, badgeUrdu, !badgeUrdu);
   const badgeW = ctx.measureText(badgeText).width + 44 * unit;
-  const badgeH = 38 * unit;
+  const badgeH = (badgeUrdu ? 46 : 38) * unit;
 
   ctx.fillStyle = hexToRgba(accent, 0.2);
   ctx.strokeStyle = accent;
@@ -826,11 +1240,13 @@ function drawSocialReelHook(
   ctx.textBaseline = 'middle';
   ctx.fillText(badgeText, 0, -fSize * 0.95 - badgeH / 2);
 
-  ctx.font = `700 ${fSize}px "Plus Jakarta Sans", sans-serif`;
+  const hookUrdu = isLayerRtl(layer, layer.props.text);
+  ctx.direction = hookUrdu ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(700, fSize, hookUrdu);
   ctx.fillStyle = color;
   ctx.shadowColor = hexToRgba(accent, 0.45);
   ctx.shadowBlur = 24 * unit * Math.min(1, rawProgress * 2);
-  ctx.fillText(layer.props.text || '3x Faster Motion Workflow', 0, 12 * unit);
+  ctx.fillText(layer.props.text || '3x Faster Motion Workflow', 0, 12 * unit, 920 * unit);
 }
 
 function drawBarChart(
@@ -860,17 +1276,33 @@ function drawBarChart(
   ctx.stroke();
 
   const pad = 36 * unit;
-  ctx.textAlign = 'left';
+  const titleUrdu = isLayerRtl(layer, layer.props.text);
+  ctx.direction = titleUrdu ? 'rtl' : 'ltr';
+  ctx.textAlign = titleUrdu ? 'right' : 'left';
   ctx.textBaseline = 'top';
-  ctx.font = `700 ${26 * unit}px "Plus Jakarta Sans", sans-serif`;
+  ctx.font = buildFontString(700, 26 * unit, titleUrdu);
   ctx.fillStyle = textCol;
-  ctx.fillText(layer.props.text || 'Revenue Velocity (%)', -cardW / 2 + pad, -cardH / 2 + 28 * unit);
+  ctx.fillText(
+    layer.props.text || 'Revenue Velocity (%)',
+    titleUrdu ? cardW / 2 - pad : -cardW / 2 + pad,
+    -cardH / 2 + (titleUrdu ? 20 : 28) * unit,
+    cardW - pad * 2
+  );
 
   if (layer.props.subtext) {
-    ctx.font = `500 ${15 * unit}px "Plus Jakarta Sans", sans-serif`;
+    const subUrdu = isUrduText(layer.props.subtext);
+    ctx.direction = subUrdu ? 'rtl' : 'ltr';
+    ctx.textAlign = subUrdu ? 'right' : 'left';
+    ctx.font = buildFontString(500, (subUrdu ? 17 : 15) * unit, subUrdu);
     ctx.fillStyle = '#94A3B8';
-    ctx.fillText(layer.props.subtext, -cardW / 2 + pad, -cardH / 2 + 62 * unit);
+    ctx.fillText(
+      layer.props.subtext,
+      subUrdu ? cardW / 2 - pad : -cardW / 2 + pad,
+      -cardH / 2 + 62 * unit,
+      cardW - pad * 2
+    );
   }
+  ctx.direction = 'ltr';
 
   const plotLeft = -cardW / 2 + pad + 44 * unit;
   const plotRight = cardW / 2 - pad;

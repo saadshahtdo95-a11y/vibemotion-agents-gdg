@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Crop, Crosshair, Lock, Maximize2, RotateCcw } from 'lucide-react';
+import { Captions, Crop, Crosshair, Lock, Maximize2, RotateCcw } from 'lucide-react';
 import { computeLayerBounds, renderSceneAtFrame } from '../engine/canvasRenderer';
 import {
   ASPECT_RATIOS,
@@ -19,6 +19,8 @@ interface InteractiveCanvasViewportProps {
   onToggleCropMode: () => void;
   onUpdateLayerCrop: (layerId: string, crop: CropBounds) => void;
   onUpdateSceneCrop: (crop: CropBounds) => void;
+  showCaptions: boolean;
+  onToggleCaptions: () => void;
 }
 
 const ZERO_CROP: CropBounds = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -34,6 +36,8 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
   onToggleCropMode,
   onUpdateLayerCrop,
   onUpdateSceneCrop,
+  showCaptions,
+  onToggleCaptions,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -42,6 +46,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
   const [containerSize, setContainerSize] = useState({ width: 800, height: 500 });
   const [hoveredLayerId, setHoveredLayerId] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
+  const [fontsLoadedTick, setFontsLoadedTick] = useState<number>(0);
 
   const dragStateRef = useRef<{
     layerId: string;
@@ -68,8 +73,8 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const nextWidth = Math.max(240, Math.floor(entry.contentRect.width - 48));
-      const nextHeight = Math.max(200, Math.floor(entry.contentRect.height - 56));
+      const nextWidth = Math.max(240, Math.floor(entry.contentRect.width - 72));
+      const nextHeight = Math.max(200, Math.floor(entry.contentRect.height - 84));
       setContainerSize((prev) =>
         prev.width === nextWidth && prev.height === nextHeight
           ? prev
@@ -93,6 +98,28 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
       .map((layer) => computeLayerBounds(layer, spec.width, spec.height, currentFrame));
   }, [scene.layers, currentFrame, spec.width, spec.height]);
 
+  // Safeguard #2: Listen for document.fonts.ready & Noto Nastaliq Urdu load to redraw crisp Urdu ligatures
+  useEffect(() => {
+    if (typeof document === 'undefined' || !('fonts' in document)) return;
+    let active = true;
+
+    const bump = () => {
+      if (active) setFontsLoadedTick((t) => t + 1);
+    };
+
+    document.fonts.ready.then(bump).catch(() => {});
+    document.fonts
+      .load('700 48px "Noto Nastaliq Urdu"')
+      .then(bump)
+      .catch(() => {});
+    document.fonts.addEventListener?.('loadingdone', bump);
+
+    return () => {
+      active = false;
+      document.fonts.removeEventListener?.('loadingdone', bump);
+    };
+  }, []);
+
   // Imperatively paint deterministic 2D canvas at currentFrame
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -100,8 +127,10 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    renderSceneAtFrame(ctx, scene, currentFrame, spec.width, spec.height);
-  }, [scene, currentFrame, spec.width, spec.height]);
+    renderSceneAtFrame(ctx, scene, currentFrame, spec.width, spec.height, {
+      showCaptions,
+    });
+  }, [scene, currentFrame, spec.width, spec.height, showCaptions, fontsLoadedTick]);
 
   const fitRatio = Math.min(
     containerSize.width / spec.width,
@@ -220,17 +249,17 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
   return (
     <main
       ref={containerRef}
-      className="flex-1 bg-[#090A0F] flex flex-col items-center justify-between overflow-hidden relative select-none"
+      className="flex-1 bg-[#0B0C10] studio-dot-grid flex flex-col items-center justify-between overflow-hidden relative select-none"
     >
       {/* Top Stage Context Bar */}
-      <div className="w-full h-10 px-4 border-b border-[#1E2230]/70 flex items-center justify-between text-xs text-slate-400 shrink-0 bg-[#090A0F]/90">
+      <div className="w-full h-9 px-4 border-b border-[#1E212B] flex items-center justify-between text-xs text-slate-400 shrink-0 bg-[#12141B]/95">
         <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums min-w-0">
           <span className="text-slate-200 font-sans font-medium truncate">{scene.title}</span>
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
           <span>
             {spec.width}×{spec.height}
           </span>
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="text-slate-600">·</span>
           <span>30 FPS</span>
           {selectedLayer && !cropMode && (
             <>
@@ -281,6 +310,20 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
 
           <button
             type="button"
+            onClick={onToggleCaptions}
+            title="Toggle Synchronized WCAG AA Bottom Captions"
+            className={`px-2 py-0.5 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+              showCaptions
+                ? 'bg-[#10B981]/15 border-[#10B981]/60 text-[#10B981]'
+                : 'bg-[#12141D] border-[#1E2230] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Captions className="w-3 h-3" />
+            <span>CC</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setZoomScale((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
             className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 cursor-pointer"
           >
@@ -305,14 +348,14 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
         </div>
       </div>
 
-      {/* Centered Composition Stage */}
+      {/* Centered Composition Stage with Dot-Grid Breathing Room */}
       <div
-        className="flex-1 w-full flex items-center justify-center overflow-auto p-4"
+        className="flex-1 w-full flex items-center justify-center overflow-auto p-6"
         onClick={() => onSelectLayer(null)}
       >
         <div
           style={{ width: `${displayW}px`, height: `${displayH}px` }}
-          className="relative rounded-md overflow-hidden border border-[#1E2230] shadow-2xl shrink-0"
+          className="relative rounded-md overflow-hidden border border-[#252936] shadow-[0_24px_64px_rgba(0,0,0,0.68)] shrink-0 bg-[#0B0C10]"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Deterministic 2D Procedural Canvas */}

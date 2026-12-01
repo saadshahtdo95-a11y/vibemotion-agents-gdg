@@ -73,19 +73,24 @@ export interface KeyframePoint {
   opacity?: number; // 0.0 - 1.0
   color?: string; // Hex color
   blur?: number; // Blur radius px
+  drawProgress?: number; // 0.0 - 1.0 stroke-draw animation progress
 }
 
 export type FreeformElementKind =
   | 'circle'
   | 'rounded-card'
+  | 'rect'
   | 'polygon'
   | 'line'
+  | 'arrow'
+  | 'arc'
   | 'grid'
   | 'ring'
   | 'starburst'
   | 'particles'
   | 'svg-path'
   | 'icon'
+  | 'math-badge'
   | 'text';
 
 export interface FreeformElement {
@@ -93,10 +98,18 @@ export interface FreeformElement {
   kind: FreeformElementKind;
   x: number; // Offset in 1080p logical px relative to layer center
   y: number;
+  x2?: number; // End X for line / arrow (logical px relative to layer center)
+  y2?: number; // End Y for line / arrow (logical px relative to layer center)
   width?: number;
   height?: number;
   radius?: number;
   sides?: number;
+  points?: Array<{ x: number; y: number }>; // Exact vertex coordinates for polygon
+  startAngle?: number; // Degrees for arc
+  endAngle?: number; // Degrees for arc
+  drawProgress?: number; // 0.0 - 1.0 stroke draw progress
+  fillOpacity?: number; // 0.0 - 1.0 geometric shape fill alpha
+  dashed?: boolean;
   rotation?: number;
   color?: string;
   strokeColor?: string;
@@ -117,6 +130,31 @@ export interface SceneBackgroundGradient {
   stops: Array<{ offset: number; color: string }>;
 }
 
+export type LanguageMode = 'en' | 'ur-rtl' | 'bilingual';
+
+export type AgentId = 'director' | 'architect' | 'qa';
+
+export type AgentStepStatus = 'idle' | 'running' | 'completed' | 'healed' | 'error';
+
+export interface AgentStepTrace {
+  agentId: AgentId;
+  name: string;
+  role: string;
+  status: AgentStepStatus;
+  durationMs?: number;
+  summary: string;
+  decisions: string[];
+}
+
+export interface SceneCaption {
+  id: string;
+  startFrame: number;
+  endFrame: number;
+  text: string;
+  secondaryText?: string;
+  direction: 'ltr' | 'rtl';
+}
+
 export interface LayerProps {
   text: string;
   subtext: string;
@@ -135,6 +173,8 @@ export interface LayerProps {
   variant?: LayerVariant;
   elements?: FreeformElement[];
   keyframes?: KeyframePoint[];
+  textDirection?: 'ltr' | 'rtl';
+  fontFamily?: 'sans' | 'urdu' | 'mono';
 }
 
 export interface MotionLayer {
@@ -158,6 +198,9 @@ export interface MotionScene {
   backgroundGradient?: SceneBackgroundGradient;
   crop?: CropBounds;
   layers: MotionLayer[];
+  captions?: SceneCaption[];
+  languageMode?: LanguageMode;
+  qaAuditNotes?: string[];
 }
 
 export type StudioBeatPreset =
@@ -166,8 +209,17 @@ export type StudioBeatPreset =
   | 'cinematic-pulse'
   | 'pop-click';
 
+export interface AudioTrack {
+  id: string;
+  name: string;
+  muted: boolean;
+  solo: boolean;
+  volume: number; // 0.0 to 1.5 (0% to 150%)
+}
+
 export interface AudioClip {
   id: string;
+  trackId: string;
   name: string;
   sourceType: 'upload' | 'beat';
   beatPreset?: StudioBeatPreset;
@@ -188,6 +240,11 @@ export type AIProviderId =
   | 'anthropic'
   | 'openai'
   | 'openrouter-custom';
+
+export type RuntimeBackendLabel =
+  | 'Vertex AI Cloud Run'
+  | 'AI Studio Gemini'
+  | 'Custom BYOK';
 
 export interface AIEngineSettings {
   provider: AIProviderId;
@@ -224,4 +281,21 @@ export interface LayerBoundingBox {
   y: number; // in logical canvas pixels (0..height)
   width: number;
   height: number;
+}
+
+export interface CloudProjectRecord {
+  id: string;
+  title: string;
+  ownerId: string;
+  ownerName: string;
+  aspectRatio: AspectRatioKey;
+  languageMode: LanguageMode;
+  sceneCount: number;
+  totalFrames: number;
+  scenes: MotionScene[];
+  brandKit: BrandKit;
+  agentSummary?: string;
+  storageSource: 'firestore' | 'local';
+  createdAtMs: number;
+  updatedAtMs: number;
 }

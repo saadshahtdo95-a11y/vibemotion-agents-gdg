@@ -312,10 +312,11 @@ export interface EvaluatedKeyframeState {
   opacity: number;
   color: string;
   blur: number;
+  drawProgress: number;
 }
 
 /**
- * Smoothly interpolates multi-step keyframe arrays [{ frame, x, y, scale, rotation, opacity, color, blur }]
+ * Smoothly interpolates multi-step keyframe arrays [{ frame, x, y, scale, rotation, opacity, color, blur, drawProgress }]
  * at `localFrame` using the provided MotionCurve easing between adjacent keyframes.
  */
 export function interpolateKeyframes(
@@ -337,6 +338,7 @@ export function interpolateKeyframes(
       opacity: k.opacity ?? defaults.opacity,
       color: k.color ?? defaults.color,
       blur: k.blur ?? defaults.blur,
+      drawProgress: Math.max(0, Math.min(1, k.drawProgress ?? defaults.drawProgress)),
     };
   }
 
@@ -350,6 +352,7 @@ export function interpolateKeyframes(
       opacity: last.opacity ?? defaults.opacity,
       color: last.color ?? defaults.color,
       blur: last.blur ?? defaults.blur,
+      drawProgress: Math.max(0, Math.min(1, last.drawProgress ?? defaults.drawProgress)),
     };
   }
 
@@ -383,6 +386,16 @@ export function interpolateKeyframes(
     opacity: Math.max(0, Math.min(1, lerp(prev.opacity ?? defaults.opacity, next.opacity ?? prev.opacity ?? defaults.opacity))),
     color: prevColor === nextColor ? prevColor : lerpHexColor(prevColor, nextColor, easedT),
     blur: Math.max(0, lerp(prev.blur ?? defaults.blur, next.blur ?? prev.blur ?? defaults.blur)),
+    drawProgress: Math.max(
+      0,
+      Math.min(
+        1,
+        lerp(
+          prev.drawProgress ?? defaults.drawProgress,
+          next.drawProgress ?? prev.drawProgress ?? defaults.drawProgress
+        )
+      )
+    ),
   };
 }
 

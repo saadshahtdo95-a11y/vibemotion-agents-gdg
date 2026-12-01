@@ -1,4 +1,4 @@
-import { AudioClip, StudioBeatPreset } from '../types/motion';
+import { AudioClip, AudioTrack, StudioBeatPreset } from '../types/motion';
 
 export interface StudioBeatInfo {
   id: StudioBeatPreset;
@@ -253,22 +253,76 @@ export async function decodeUploadedAudioFile(file: File): Promise<AudioBuffer> 
 }
 
 /**
- * Schedules a list of AudioClips on a target AudioContext starting at `startGlobalFrame` (30 FPS).
- * Works identically for live timeline playback AND MediaRecorder .webm export muxing!
+ * Resolves effective audible clips across an unlimited Multi-Track Audio Stack,
+ * honoring per-track Mute, Solo (if any track is soloed, only soloed tracks sound),
+ * per-track volume (0–150%), and per-clip mute/volume.
+ */
+export function resolveActiveAudioMix(
+  clips: AudioClip[],
+  tracks?: AudioTrack[]
+): Array<{ clip: AudioClip; effectiveGain: number }> {
+  const trackMap = new Map<string, AudioTrack>();
+  let anySolo = false;
+  if (tracks && tracks.length > 0) {
+    for (const tr of tracks) {
+      trackMap.set(tr.id, tr);
+      if (tr.solo) anySolo = true;
+    }
+  }
+
+  const mix: Array<{ clip: AudioClip; effectiveGain: number }> = [];
+  for (const clip of clips) {
+    if (clip.muted || clip.volume <= 0) continue;
+    const track = clip.trackId ? trackMap.get(clip.trackId) : undefined;
+    if (track) {
+      if (track.muted) continue;
+      if (anySolo && !track.solo) continue;
+      if (track.volume <= 0) continue;
+    }
+    const effectiveGain = Math.max(
+      0,
+      Math.min(1.8, clip.volume * (track ? track.volume : 1))
+    );
+    if (effectiveGain <= 0.001) continue;
+    if (!bufferRegistry.get(clip.id)) continue;
+    mix.push({ clip, effectiveGain });
+  }
+  return mix;
+}
+
+export interface ScheduledAudioSession {
+  sources: AudioBufferSourceNode[];
+  masterGain: GainNode;
+  stopSmoothly: () => void;
+}
+
+const RAMP_SEC = 0.02; // 20ms linear ramp eliminates digital clicks, pops, and scene-cut bumps
+
+/**
+ * Schedules all active multi-track AudioClips on a target AudioContext starting at continuous
+ * `globalTimeSeconds`. Applies a 20ms linear ramp on start & stop and smooth clip fade envelopes.
+ * Used identically for live continuous playback AND MediaRecorder .webm export muxing.
  */
 export function scheduleClipsOnContext(
   ctx: AudioContext,
   destination: AudioNode,
   clips: AudioClip[],
   startGlobalFrame: number,
-  fps = 30
-): AudioBufferSourceNode[] {
+  fps = 30,
+  tracks?: AudioTrack[]
+): ScheduledAudioSession {
   const activeNodes: AudioBufferSourceNode[] = [];
   const now = ctx.currentTime;
-  const playheadSec = startGlobalFrame / fps;
+  const playheadSec = Math.max(0, startGlobalFrame / fps);
 
-  for (const clip of clips) {
-    if (clip.muted || clip.volume <= 0) continue;
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(0.0001, now);
+  masterGain.gain.linearRampToValueAtTime(1.0, now + RAMP_SEC);
+  masterGain.connect(destination);
+
+  const mix = resolveActiveAudioMix(clips, tracks);
+
+  for (const { clip, effectiveGain } of mix) {
     const buffer = bufferRegistry.get(clip.id);
     if (!buffer) continue;
 
@@ -279,50 +333,85 @@ export function scheduleClipsOnContext(
     const clipDurationSec = Math.max(0.05, clipEndSec - clipStartSec);
     const delaySec = Math.max(0, clipStartSec - playheadSec);
     const elapsedIntoClip = Math.max(0, playheadSec - clipStartSec);
-    const remainingSec = Math.max(0.02, clipDurationSec - elapsedIntoClip);
+    const remainingSec = Math.max(0.03, clipDurationSec - elapsedIntoClip);
 
     const bufferOffset =
-      ((clip.trimOffsetFrames / fps) + elapsedIntoClip) % Math.max(0.1, buffer.duration);
+      (clip.trimOffsetFrames / fps + elapsedIntoClip) % Math.max(0.1, buffer.duration);
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = clip.sourceType === 'beat';
 
     const gain = ctx.createGain();
-    const targetVol = Math.max(0, Math.min(1.5, clip.volume));
     const startAt = now + delaySec;
     const endAt = startAt + remainingSec;
 
-    // Volume + Fade-In / Fade-Out envelopes
-    const fadeIn = Math.min(clip.fadeInSec || 0, clipDurationSec * 0.45);
-    const fadeOut = Math.min(clip.fadeOutSec || 0, clipDurationSec * 0.45);
+    // Smooth Fade-In / Fade-Out + minimum 20ms edge anti-click ramp
+    const fadeIn = Math.max(RAMP_SEC, Math.min(clip.fadeInSec || 0, clipDurationSec * 0.45));
+    const fadeOut = Math.max(RAMP_SEC, Math.min(clip.fadeOutSec || 0, clipDurationSec * 0.45));
 
-    if (fadeIn > 0.02 && elapsedIntoClip < fadeIn) {
-      const currentFadeRatio = elapsedIntoClip / fadeIn;
-      gain.gain.setValueAtTime(Math.max(0.001, targetVol * currentFadeRatio), startAt);
-      gain.gain.linearRampToValueAtTime(targetVol, startAt + (fadeIn - elapsedIntoClip));
+    if (elapsedIntoClip < fadeIn) {
+      const currentFadeRatio = Math.max(0.001, elapsedIntoClip / Math.max(0.001, fadeIn));
+      const initialGain = Math.max(0.0001, effectiveGain * currentFadeRatio);
+      gain.gain.setValueAtTime(initialGain, startAt);
+      gain.gain.linearRampToValueAtTime(
+        effectiveGain,
+        Math.min(endAt, startAt + (fadeIn - elapsedIntoClip))
+      );
     } else {
-      gain.gain.setValueAtTime(targetVol, startAt);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(effectiveGain, Math.min(endAt, startAt + RAMP_SEC));
     }
 
-    if (fadeOut > 0.02) {
-      const fadeOutStart = Math.max(startAt, endAt - fadeOut);
-      if (fadeOutStart > startAt) {
-        gain.gain.setValueAtTime(targetVol, fadeOutStart);
-      }
-      gain.gain.linearRampToValueAtTime(0.001, endAt);
+    const fadeOutStart = Math.max(startAt + RAMP_SEC, endAt - fadeOut);
+    if (fadeOutStart > startAt + RAMP_SEC) {
+      gain.gain.setValueAtTime(effectiveGain, fadeOutStart);
     }
+    gain.gain.linearRampToValueAtTime(0.0001, endAt);
 
     src.connect(gain);
-    gain.connect(destination);
+    gain.connect(masterGain);
 
     try {
-      src.start(startAt, bufferOffset, remainingSec + 0.02);
+      src.start(startAt, bufferOffset, remainingSec + RAMP_SEC);
       activeNodes.push(src);
     } catch {
       // Ignore out-of-range scheduling edge cases
     }
   }
 
-  return activeNodes;
+  let stopped = false;
+  const stopSmoothly = () => {
+    if (stopped) return;
+    stopped = true;
+    try {
+      const t = ctx.currentTime;
+      masterGain.gain.cancelScheduledValues(t);
+      masterGain.gain.setValueAtTime(Math.max(0.0001, masterGain.gain.value), t);
+      masterGain.gain.linearRampToValueAtTime(0.0001, t + RAMP_SEC);
+    } catch {
+      // Context may already be closed
+    }
+    const stopAt = ctx.currentTime + RAMP_SEC + 0.008;
+    activeNodes.forEach((src) => {
+      try {
+        src.stop(stopAt);
+      } catch {
+        try {
+          src.stop();
+        } catch {
+          // Ignore already stopped nodes
+        }
+      }
+    });
+    setTimeout(() => {
+      try {
+        masterGain.disconnect();
+      } catch {
+        // ignore
+      }
+    }, 45);
+  };
+
+  return { sources: activeNodes, masterGain, stopSmoothly };
 }

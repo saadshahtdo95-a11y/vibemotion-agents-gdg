@@ -24,7 +24,7 @@ export const MOTION_SKILLS: MotionSkillItem[] = [
       endFrame: dur,
       props: {
         text: 'Ship Motion Graphics 10x Faster',
-        subtext: 'Deterministic 30 FPS scene graph powered by code',
+        subtext: 'Precision vector curves and multi-scene timelines',
         color: '#F8FAFC',
         accentColor: '#6366F1',
         fontSize: 68,
@@ -239,7 +239,7 @@ export const MOTION_SKILLS: MotionSkillItem[] = [
       endFrame: dur,
       props: {
         text: 'VibeMotion Studio',
-        subtext: 'PROGRAMMATIC 2D DESIGN ENGINE',
+        subtext: 'VECTOR MOTION STUDIO',
         color: '#FFFFFF',
         accentColor: '#6366F1',
         fontSize: 58,

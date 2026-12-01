@@ -1,21 +1,34 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Cloud,
+  CloudUpload,
   Copy,
   Cpu,
   Download,
+  ExternalLink,
   Film,
+  FolderOpen,
+  HardDrive,
   Key,
   Loader2,
+  LogIn,
+  LogOut,
   Music,
   Palette,
   Server,
   Sparkles,
+  Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { getAudioBuffer, scheduleClipsOnContext } from '../engine/audioEngine';
+import type { User } from 'firebase/auth';
+import {
+  resolveActiveAudioMix,
+  ScheduledAudioSession,
+  scheduleClipsOnContext,
+} from '../engine/audioEngine';
 import { renderSceneAtFrame } from '../engine/canvasRenderer';
 import {
   AIEngineSettings,
@@ -23,7 +36,9 @@ import {
   ASPECT_RATIOS,
   AspectRatioKey,
   AudioClip,
+  AudioTrack,
   BrandKit,
+  CloudProjectRecord,
   Collaborator,
   MotionScene,
 } from '../types/motion';
@@ -561,8 +576,10 @@ interface ExportModalProps {
   onClose: () => void;
   scenes: MotionScene[];
   audioClips: AudioClip[];
+  audioTracks: AudioTrack[];
   aspectRatio: AspectRatioKey;
   projectTitle: string;
+  showCaptions: boolean;
 }
 
 export const ExportVideoModal: React.FC<ExportModalProps> = ({
@@ -570,8 +587,10 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
   onClose,
   scenes,
   audioClips,
+  audioTracks,
   aspectRatio,
   projectTitle,
+  showCaptions,
 }) => {
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -585,9 +604,7 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
   const spec = ASPECT_RATIOS[aspectRatio];
   const totalFrames = scenes.reduce((sum, s) => sum + s.durationInFrames, 0);
   const totalSeconds = (totalFrames / 30).toFixed(1);
-  const activeAudioClips = audioClips.filter(
-    (c) => !c.muted && c.volume > 0 && Boolean(getAudioBuffer(c.id))
-  );
+  const activeMix = resolveActiveAudioMix(audioClips, audioTracks);
 
   const startWebmExport = async () => {
     const canvas = exportCanvasRef.current;
@@ -607,14 +624,23 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
     setProgressPct(0);
 
     let audioCtx: AudioContext | null = null;
-    let audioSources: AudioBufferSourceNode[] = [];
+    let audioSession: ScheduledAudioSession | null = null;
 
     try {
+      // Safeguard #2: Ensure Noto Nastaliq Urdu & studio fonts finish loading before capturing WebM frames
+      if (typeof document !== 'undefined' && 'fonts' in document) {
+        await Promise.all([
+          document.fonts.ready,
+          document.fonts.load('700 48px "Noto Nastaliq Urdu"').catch(() => {}),
+          document.fonts.load('700 48px "Plus Jakarta Sans"').catch(() => {}),
+        ]);
+      }
+
       const videoStream = canvas.captureStream(30);
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
       let hasMuxedAudio = false;
 
-      if (activeAudioClips.length > 0) {
+      if (activeMix.length > 0) {
         const AudioCtxCtor =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -623,10 +649,10 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
           await audioCtx.resume();
         }
         const dest = audioCtx.createMediaStreamDestination();
-        audioSources = scheduleClipsOnContext(audioCtx, dest, activeAudioClips, 0, 30);
-        const audioTracks = dest.stream.getAudioTracks();
-        if (audioTracks.length > 0) {
-          tracks.push(...audioTracks);
+        audioSession = scheduleClipsOnContext(audioCtx, dest, audioClips, 0, 30, audioTracks);
+        const exportedAudioTracks = dest.stream.getAudioTracks();
+        if (exportedAudioTracks.length > 0) {
+          tracks.push(...exportedAudioTracks);
           hasMuxedAudio = true;
         }
       }
@@ -677,7 +703,7 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
           }
 
           const tStart = performance.now();
-          renderSceneAtFrame(ctx, scene, f, spec.width, spec.height);
+          renderSceneAtFrame(ctx, scene, f, spec.width, spec.height, { showCaptions });
           renderedCount++;
           setProgressPct(Math.round((renderedCount / Math.max(1, totalFrames)) * 100));
 
@@ -696,15 +722,11 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
         err instanceof Error ? err.message : 'Unable to capture WebM stream in this browser.'
       );
     } finally {
-      audioSources.forEach((src) => {
-        try {
-          src.stop();
-        } catch {
-          // Ignore already stopped sources
-        }
-      });
+      audioSession?.stopSmoothly();
       if (audioCtx) {
-        audioCtx.close().catch(() => {});
+        setTimeout(() => {
+          audioCtx?.close().catch(() => {});
+        }, 60);
       }
       setIsRecording(false);
     }
@@ -718,12 +740,12 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-      <div className="w-full max-w-xl bg-[#12141D] border border-[#1E2230] rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#1E2230] flex items-center justify-between">
+      <div className="w-full max-w-xl bg-[#12141B] border border-[#1E212B] rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#1E212B] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Film className="w-4 h-4 text-[#6366F1]" />
             <h2 className="text-sm font-bold text-white">
-              Export Deterministic Video (.webm)
+              Export Studio Video (.webm)
             </h2>
           </div>
           <button
@@ -732,7 +754,7 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
               cancelRef.current = true;
               onClose();
             }}
-            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#191C28] cursor-pointer"
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#191C26] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -740,7 +762,7 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
 
         <div className="p-5 space-y-4">
           {/* Export Summary */}
-          <div className="flex items-center justify-between text-xs bg-[#090A0F] border border-[#1E2230] rounded-lg px-3.5 py-2.5 font-mono tabular-nums">
+          <div className="flex items-center justify-between text-xs bg-[#0B0C10] border border-[#1E212B] rounded-lg px-3.5 py-2.5 font-mono tabular-nums">
             <span className="text-slate-300">
               {spec.width}×{spec.height} ({aspectRatio})
             </span>
@@ -753,22 +775,22 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
             <span className="text-slate-500">·</span>
             <span className="text-cyan-400 flex items-center gap-1">
               <Music className="w-3 h-3" />
-              {activeAudioClips.length > 0 ? `${activeAudioClips.length} Audio Mux` : 'Silent'}
+              {activeMix.length > 0 ? `${activeMix.length} Audio Mix` : 'Silent'}
             </span>
           </div>
 
           {/* Live Render Monitor Canvas */}
-          <div className="bg-[#090A0F] border border-[#1E2230] rounded-lg p-3 flex flex-col items-center justify-center">
+          <div className="bg-[#0B0C10] border border-[#1E212B] rounded-lg p-3 flex flex-col items-center justify-center">
             <canvas
               ref={exportCanvasRef}
               width={spec.width}
               height={spec.height}
-              className="max-h-56 w-auto rounded border border-[#1E2230] bg-[#090A0F]"
+              className="max-h-56 w-auto rounded border border-[#1E212B] bg-[#0B0C10]"
             />
             <span className="text-[11px] text-slate-500 mt-2">
               {isRecording
-                ? `Encoding frame-accurate 30 FPS ${activeAudioClips.length > 0 ? '+ Opus Audio ' : ''}stream (${progressPct}%)...`
-                : 'Live offscreen encoder stage ready'}
+                ? `Encoding 30 FPS ${activeMix.length > 0 ? '+ Multi-Track Opus Audio ' : ''}stream (${progressPct}%)...`
+                : 'Offscreen studio encoder ready'}
             </span>
           </div>
 
@@ -822,6 +844,322 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 <span>Download .webm File</span>
               </a>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface CloudProjectsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  authUser: User | null;
+  onSignInGoogle: () => Promise<void>;
+  onSignOutGoogle: () => Promise<void>;
+  projects: CloudProjectRecord[];
+  isLoading: boolean;
+  isSaving: boolean;
+  activeProjectId: string | null;
+  statusBanner: string | null;
+  onRefresh: () => Promise<void>;
+  onSaveCurrent: () => Promise<void>;
+  onLoadProject: (record: CloudProjectRecord) => void;
+  onDeleteProject: (record: CloudProjectRecord) => Promise<void>;
+}
+
+export const CloudProjectsModal: React.FC<CloudProjectsModalProps> = ({
+  isOpen,
+  onClose,
+  authUser,
+  onSignInGoogle,
+  onSignOutGoogle,
+  projects,
+  isLoading,
+  isSaving,
+  activeProjectId,
+  statusBanner,
+  onRefresh,
+  onSaveCurrent,
+  onLoadProject,
+  onDeleteProject,
+}) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      void onRefresh();
+    }
+  }, [isOpen, onRefresh]);
+
+  if (!isOpen) return null;
+
+  const buildShareUrl = (id: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('project', id);
+    return url.toString();
+  };
+
+  const handleCopyShareLink = (id: string) => {
+    navigator.clipboard?.writeText(buildShareUrl(id));
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl bg-[#12141D] border border-[#1E2230] rounded-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="px-5 py-4 border-b border-[#1E2230] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <Cloud className="w-4 h-4 text-[#10B981]" />
+            <h2 className="text-sm font-bold text-white">
+              Saved Cloud Projects &amp; Shareable Links
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#191C28] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          {/* Firebase Auth & Sync Bar */}
+          <div className="p-3.5 rounded-lg bg-[#090A0F] border border-[#1E2230] flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white flex items-center gap-2">
+                {authUser ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+                    <span>Firebase Cloud Synced · {authUser.displayName || 'Google Creator'}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-amber-400" />
+                    <span>Guest Session (Local Fallback Active · Public Cloud Reads Enabled)</span>
+                  </>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {authUser
+                  ? 'Projects save directly to Firebase Firestore with public ?project=<id> judge share links.'
+                  : 'Sign in with Google to save projects to Firestore Cloud, or save locally right now.'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {authUser ? (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={async () => {
+                    setAuthBusy(true);
+                    try {
+                      await onSignOutGoogle();
+                    } finally {
+                      setAuthBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-xs font-medium text-slate-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={async () => {
+                    setAuthBusy(true);
+                    try {
+                      await onSignInGoogle();
+                    } finally {
+                      setAuthBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#6366F1] hover:bg-[#5558E6] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign in with Google</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void onSaveCurrent()}
+                className="px-3 py-1.5 rounded-lg bg-[#10B981] hover:bg-[#0EA572] text-xs font-semibold text-slate-950 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-3.5 h-3.5" />
+                )}
+                <span>Save Current</span>
+              </button>
+            </div>
+          </div>
+
+          {statusBanner && (
+            <div className="px-3 py-2 rounded-lg bg-[#10B981]/10 border border-[#10B981]/40 text-xs text-[#10B981]">
+              {statusBanner}
+            </div>
+          )}
+
+          {/* Active Shareable Project URL */}
+          {activeProjectId && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-300">
+                Active Shareable Project URL (Public Read for Judges)
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={buildShareUrl(activeProjectId)}
+                  className="flex-1 bg-[#090A0F] border border-[#1E2230] rounded-lg px-3 py-1.5 text-xs font-mono text-slate-300"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopyShareLink(activeProjectId)}
+                  className="px-3 py-1.5 rounded-lg bg-[#090A0F] hover:bg-[#191C28] border border-[#1E2230] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  {copiedId === activeProjectId ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Saved Projects List */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-200">
+                Saved Projects ({projects.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => void onRefresh()}
+                className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {isLoading ? (
+              <div className="p-6 rounded-lg bg-[#090A0F] border border-[#1E2230] flex items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-[#6366F1]" />
+                <span>Loading saved cloud &amp; local projects...</span>
+              </div>
+            ) : projects.length === 0 ? (
+              <div className="p-6 rounded-lg bg-[#090A0F] border border-[#1E2230] text-center space-y-2">
+                <FolderOpen className="w-6 h-6 text-slate-500 mx-auto" />
+                <div className="text-xs text-slate-300 font-medium">No saved projects yet</div>
+                <p className="text-[11px] text-slate-500">
+                  Click "Save Current" above to persist your multi-scene composition and generate a shareable ?project link.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#1E2230] border border-[#1E2230] rounded-lg bg-[#090A0F]">
+                {projects.map((proj) => {
+                  const isCurrent = proj.id === activeProjectId;
+                  const canDelete =
+                    proj.storageSource === 'local' ||
+                    (authUser !== null && proj.ownerId === authUser.uid);
+                  const secs = (proj.totalFrames / 30).toFixed(1);
+
+                  return (
+                    <div
+                      key={proj.id}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#12141D]/70 transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {proj.title}
+                          </span>
+                          {isCurrent && (
+                            <span className="text-[10px] font-mono text-[#10B981] shrink-0">
+                              OPEN
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            {proj.storageSource === 'firestore' ? (
+                              <Cloud className="w-3 h-3 text-[#10B981]" />
+                            ) : (
+                              <HardDrive className="w-3 h-3 text-amber-400" />
+                            )}
+                            {proj.storageSource === 'firestore' ? 'Firestore Cloud' : 'Local Studio'}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {proj.sceneCount} {proj.sceneCount === 1 ? 'scene' : 'scenes'} ({secs}s)
+                          </span>
+                          <span>·</span>
+                          <span>{proj.aspectRatio}</span>
+                          <span>·</span>
+                          <span>{proj.languageMode}</span>
+                          <span>·</span>
+                          <span className="truncate">{proj.ownerName}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLoadProject(proj);
+                            onClose();
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-[#6366F1] hover:bg-[#5558E6] text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Load</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyShareLink(proj.id)}
+                          title="Copy Shareable Project URL"
+                          className="p-1.5 rounded-md bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          {copiedId === proj.id ? (
+                            <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteProject(proj)}
+                            title="Delete Saved Project"
+                            className="p-1.5 rounded-md bg-[#12141D] hover:bg-rose-500/20 border border-[#1E2230] text-slate-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

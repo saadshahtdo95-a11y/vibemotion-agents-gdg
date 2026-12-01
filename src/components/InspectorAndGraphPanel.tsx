@@ -1,5 +1,16 @@
 import React, { useRef, useState } from 'react';
-import { Activity, Crop, Eye, EyeOff, Lock, RotateCcw, Sliders, Unlock } from 'lucide-react';
+import {
+  Activity,
+  ChevronLeft,
+  ChevronRight,
+  Crop,
+  Eye,
+  EyeOff,
+  Lock,
+  RotateCcw,
+  Sliders,
+  Unlock,
+} from 'lucide-react';
 import {
   getControlPoints,
   getLayerFrameState,
@@ -14,6 +25,10 @@ import {
 } from '../types/motion';
 
 interface InspectorAndGraphPanelProps {
+  isOpen: boolean;
+  onToggleOpen: () => void;
+  autoOpenOnSelect: boolean;
+  onToggleAutoOpenOnSelect: () => void;
   scene: MotionScene;
   selectedLayer: MotionLayer | null;
   currentFrame: number;
@@ -27,6 +42,10 @@ interface InspectorAndGraphPanelProps {
 const DEFAULT_CROP: CropBounds = { top: 0, right: 0, bottom: 0, left: 0 };
 
 export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
+  isOpen,
+  onToggleOpen,
+  autoOpenOnSelect,
+  onToggleAutoOpenOnSelect,
   scene,
   selectedLayer,
   currentFrame,
@@ -965,42 +984,98 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
   };
 
   return (
-    <aside className="w-80 bg-[#12141D] border-l border-[#1E2230] flex flex-col shrink-0 h-full overflow-hidden select-none">
-      {/* Top Segmented Tabs */}
-      <div className="p-3 border-b border-[#1E2230]">
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#090A0F] border border-[#1E2230] rounded-lg">
-          <button
-            type="button"
-            onClick={() => setActiveTab('properties')}
-            className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'properties'
-                ? 'bg-[#6366F1] text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5 shrink-0" />
-            <span>Layer Properties</span>
-          </button>
+    <div className="relative flex h-full shrink-0 select-none">
+      {/* Slim floating expand tab when collapsed */}
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          title="Expand Inspector & Motion Graph"
+          aria-label="Expand Inspector & Motion Graph"
+          className="absolute right-0 top-1/2 -translate-y-1/2 z-20 w-6 h-20 rounded-l-md bg-[#12141B] hover:bg-[#191C26] border border-r-0 border-[#1E212B] text-slate-400 hover:text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+      )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('graph')}
-            className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'graph'
-                ? 'bg-[#6366F1] text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 shrink-0" />
-            <span>Motion Graph</span>
-          </button>
+      <aside
+        className={`bg-[#12141B] flex flex-col shrink-0 h-full overflow-hidden transition-all duration-200 ease-out ${
+          isOpen
+            ? 'w-[300px] border-l border-[#1E212B] opacity-100'
+            : 'w-0 border-l-0 opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="w-[300px] h-full flex flex-col overflow-hidden">
+          {/* Top Header + Segmented Tabs + Collapse Chevron */}
+          <div className="px-3 pt-2.5 pb-2.5 border-b border-[#1E212B] space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-200 tracking-tight">
+                Inspector &amp; Curves
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleAutoOpenOnSelect}
+                  title={
+                    autoOpenOnSelect
+                      ? 'Auto-open when selecting a layer is ON'
+                      : 'Auto-open when selecting a layer is OFF'
+                  }
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors cursor-pointer ${
+                    autoOpenOnSelect
+                      ? 'bg-[#6366F1]/15 border-[#6366F1]/50 text-[#A5B4FC]'
+                      : 'bg-[#0B0C10] border-[#1E212B] text-slate-500 hover:text-slate-300'
+                  }`}
+                >
+                  Auto-Open {autoOpenOnSelect ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleOpen}
+                  title="Collapse Inspector (or press Tab for Focus Mode)"
+                  aria-label="Collapse Inspector"
+                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#191C26] transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#0B0C10] border border-[#1E212B] rounded-md">
+              <button
+                type="button"
+                onClick={() => setActiveTab('properties')}
+                className={`flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'properties'
+                    ? 'bg-[#6366F1] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sliders className="w-3 h-3 shrink-0" />
+                <span>Properties</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('graph')}
+                className={`flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'graph'
+                    ? 'bg-[#6366F1] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Activity className="w-3 h-3 shrink-0" />
+                <span>Motion Graph</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Inspector Body */}
+          <div className="flex-1 overflow-y-auto p-3.5">
+            {activeTab === 'properties' ? renderLayerProperties() : renderMotionGraphEditor()}
+          </div>
         </div>
-      </div>
-
-      {/* Scrollable Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-4">
-        {activeTab === 'properties' ? renderLayerProperties() : renderMotionGraphEditor()}
-      </div>
-    </aside>
+      </aside>
+    </div>
   );
 };

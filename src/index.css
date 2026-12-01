@@ -5,11 +5,12 @@
   :root {
     --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --font-urdu: "Noto Nastaliq Urdu", "Noto Naskh Arabic", serif;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #090A0F;
+    background-color: #0B0C10;
     color: #F1F5F9;
     letter-spacing: 0.01em;
   }
@@ -18,10 +19,21 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  .font-urdu {
+    font-family: var(--font-urdu);
+    line-height: 1.95;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.studio-dot-grid {
+  background-color: #0B0C10;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 /* Custom sleek studio scrollbars */
@@ -31,14 +43,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #090A0F;
+  background: #0B0C10;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1E2230;
+  background: #1E212B;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #2E344A;
+  background: #2C3140;
 }
