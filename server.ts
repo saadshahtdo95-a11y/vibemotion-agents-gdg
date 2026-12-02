@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { runDeterministicQaHeal } from './src/engine/qaSelfHealer.ts';
 import type {
   AgentStepTrace,
@@ -41,10 +41,21 @@ interface ProviderRequestConfig {
 }
 
 const GEMINI_FALLBACK_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
 ] as const;
+
+const MODEL_ATTEMPT_TIMEOUT_MS = 45_000;
+
+function getThinkingLevelForModel(model: string): ThinkingLevel {
+  // gemini-3.8-flash requires LOW (never pass MINIMAL to gemini-3.8-flash)
+  if (model === 'gemini-3.8-flash') {
+    return ThinkingLevel.LOW;
+  }
+  // gemini-3.5-flash-lite & gemini-3.6-flash use MINIMAL
+  return ThinkingLevel.MINIMAL;
+}
 
 function normalizeProviderId(raw?: unknown): ProviderId {
   if (
@@ -58,82 +69,9 @@ function normalizeProviderId(raw?: unknown): ProviderId {
   return 'platform-gemini';
 }
 
-function isCascadableModelError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
-  return (
-    msg.includes('503') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
-    msg.includes('429') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('too many requests')
-  );
-}
-
-async function executeGeminiModelCascade<T>(args: {
-  ai: GoogleGenAI;
-  models: readonly string[];
-  execute: (ai: GoogleGenAI, model: string) => Promise<T>;
-  onFailover?: (nextModel: string, note: string) => void;
-}): Promise<{ result: T; modelUsed: string; failoverNotes: string[] }> {
-  const { ai, models, execute, onFailover } = args;
-  const failoverNotes: string[] = [];
-  let lastError: unknown;
-
-  for (let i = 0; i < models.length; i++) {
-    const currentModel = models[i];
-    try {
-      const result = await execute(ai, currentModel);
-      return { result, modelUsed: currentModel, failoverNotes };
-    } catch (err: unknown) {
-      lastError = err;
-      const hasNext = i + 1 < models.length;
-      if (hasNext && isCascadableModelError(err)) {
-        const nextModel = models[i + 1];
-        const note =
-          i === 0
-            ? `Switched to ${nextModel} due to high demand on primary model`
-            : `Switched to ${nextModel} due to high demand on ${currentModel}`;
-        failoverNotes.push(note);
-        onFailover?.(nextModel, note);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  throw lastError;
-}
-
-const GEMINI_HTTP_OPTIONS = {
-  headers: {
-    'User-Agent': 'aistudio-build',
-  },
-};
-
-let vertexAiUnavailable = false;
-
-function getVertexConfig() {
-  const preferVertexAi =
-    process.env.USE_VERTEX_AI === 'true' && !vertexAiUnavailable;
-  const project = (process.env.GOOGLE_CLOUD_PROJECT || 'vibemotion-studio').trim();
-  const location = (process.env.GOOGLE_CLOUD_LOCATION || 'us-central1').trim();
-  return { preferVertexAi, project, location };
-}
-
-function getDefaultPlatformBackendLabel(): RuntimeBackendLabel {
-  return getVertexConfig().preferVertexAi ? 'Vertex AI Cloud Run' : 'AI Studio Gemini';
-}
-
-function formatProviderError(providerLabel: string, err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err || 'Unknown API error');
+function summarizeOneLineError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown error');
   const trimmed = raw.trim();
-
-  // Extract concise message from nested JSON payloads returned by SDKs
   let extracted = trimmed;
   const jsonStart = trimmed.indexOf('{');
   if (jsonStart >= 0) {
@@ -153,7 +91,182 @@ function formatProviderError(providerLabel: string, err: unknown): string {
       // Keep original text
     }
   }
+  return extracted.replace(/\s+/g, ' ').slice(0, 180);
+}
 
+function isTimeoutOrAbortError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    msg.includes('abort') ||
+    msg.includes('etimedout') ||
+    msg.includes('deadline_exceeded')
+  );
+}
+
+function isThinkingConfigUnsupportedError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('thinking') ||
+    msg.includes('thinkingconfig') ||
+    msg.includes('thinking_config') ||
+    msg.includes('thinkingbudget') ||
+    msg.includes('thinking_budget') ||
+    msg.includes('invalid_argument') ||
+    msg.includes('invalid argument') ||
+    msg.includes('400')
+  );
+}
+
+function isCascadableModelError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    isTimeoutOrAbortError(err) ||
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('404') ||
+    msg.includes('not found') ||
+    msg.includes('not_found')
+  );
+}
+
+async function runWithAttemptTimeout<T>(
+  modelName: string,
+  timeoutMs: number,
+  fn: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const timeoutErr = new Error(
+        `Model ${modelName} timed out after ${Math.round(timeoutMs / 1000)}s`
+      );
+      controller.abort(timeoutErr);
+      reject(timeoutErr);
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([fn(controller.signal), timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function extractShortModelError(err: unknown, timeoutMs: number): string {
+  if (isTimeoutOrAbortError(err)) {
+    return `timeout (${Math.round(timeoutMs / 1000)}s)`;
+  }
+  const summary = summarizeOneLineError(err);
+  const lower = summary.toLowerCase();
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return '429';
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('overloaded') || lower.includes('high demand')) {
+    return '503 overloaded';
+  }
+  if (lower.includes('404') || lower.includes('not found') || lower.includes('not_found')) {
+    return '404 not found';
+  }
+  if (lower.includes('403') || lower.includes('permission_denied')) {
+    return '403 permission denied';
+  }
+  if (lower.includes('400') || lower.includes('invalid_argument')) {
+    return '400 invalid argument';
+  }
+  return summary.slice(0, 64);
+}
+
+async function executeGeminiModelCascade<T>(args: {
+  ai: GoogleGenAI;
+  models: readonly string[];
+  timeoutMs?: number;
+  execute: (ai: GoogleGenAI, model: string, signal: AbortSignal) => Promise<T>;
+  onFailover?: (nextModel: string, note: string, backendOverride?: RuntimeBackendLabel) => void;
+}): Promise<{ result: T; modelUsed: string; failoverNotes: string[] }> {
+  const { ai, models, timeoutMs = MODEL_ATTEMPT_TIMEOUT_MS, execute, onFailover } = args;
+  const attemptSummaries: string[] = [];
+  let lastError: unknown;
+
+  for (let i = 0; i < models.length; i++) {
+    const currentModel = models[i];
+    const attemptStart = Date.now();
+    try {
+      const result = await runWithAttemptTimeout(currentModel, timeoutMs, (signal) =>
+        execute(ai, currentModel, signal)
+      );
+      const elapsedSec = Math.max(0.1, (Date.now() - attemptStart) / 1000)
+        .toFixed(1)
+        .replace(/\.0$/, '');
+      const failoverNotes =
+        attemptSummaries.length > 0
+          ? [`${attemptSummaries.join(' → ')} → ${currentModel}: succeeded in ${elapsedSec}s`]
+          : [];
+      return { result, modelUsed: currentModel, failoverNotes };
+    } catch (err: unknown) {
+      lastError = err;
+      const shortErr = extractShortModelError(err, timeoutMs);
+      attemptSummaries.push(`${currentModel}: ${shortErr}`);
+      const hasNext = i + 1 < models.length;
+      if (hasNext && isCascadableModelError(err)) {
+        const nextModel = models[i + 1];
+        const wasTimeout = isTimeoutOrAbortError(err);
+        const liveNote = `${attemptSummaries.join(' → ')} → trying ${nextModel}`;
+        onFailover?.(nextModel, liveNote);
+        // Immediate failover on timeout; brief 1s backoff on 503/429 overload
+        if (!wasTimeout) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        continue;
+      }
+      if (attemptSummaries.length > 1) {
+        throw new Error(
+          `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(err)}`
+        );
+      }
+      throw err;
+    }
+  }
+
+  throw new Error(
+    `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(lastError)}`
+  );
+}
+
+const GEMINI_HTTP_OPTIONS = {
+  headers: {
+    'User-Agent': 'aistudio-build',
+  },
+};
+
+let vertexAiUnavailable = false;
+let vertexAiLastFallbackReason: string | null = null;
+
+function getVertexConfig() {
+  const vertexRequested = process.env.USE_VERTEX_AI === 'true';
+  const preferVertexAi = vertexRequested && !vertexAiUnavailable;
+  const project = (process.env.GOOGLE_CLOUD_PROJECT || 'vibemotion-studio').trim();
+  const location = (process.env.GOOGLE_CLOUD_LOCATION || 'us-central1').trim();
+  return { vertexRequested, preferVertexAi, project, location };
+}
+
+function getDefaultPlatformBackendLabel(): RuntimeBackendLabel {
+  return getVertexConfig().preferVertexAi ? 'Vertex AI Cloud Run' : 'AI Studio Gemini';
+}
+
+function formatProviderError(providerLabel: string, err: unknown): string {
+  const extracted = summarizeOneLineError(err);
   const lower = extracted.toLowerCase();
   if (
     lower.includes('429') ||
@@ -161,7 +274,7 @@ function formatProviderError(providerLabel: string, err: unknown): string {
     lower.includes('quota') ||
     lower.includes('rate limit')
   ) {
-    return `${providerLabel} quota exceeded (429): ${extracted.slice(0, 220)}`;
+    return `${providerLabel} quota exceeded (429): ${extracted}`;
   }
   if (
     lower.includes('api_key_invalid') ||
@@ -170,17 +283,18 @@ function formatProviderError(providerLabel: string, err: unknown): string {
     lower.includes('403') ||
     lower.includes('permission_denied')
   ) {
-    return `${providerLabel} authentication/permission error: ${extracted.slice(0, 220)}`;
+    return `${providerLabel} authentication/permission error: ${extracted}`;
   }
-  return `${providerLabel} error: ${extracted.slice(0, 240)}`;
+  return `${providerLabel} error: ${extracted}`;
 }
 
 async function runGeminiWithVertexFallback<T>(args: {
   provider: ProviderId;
   customApiKey?: string;
   models?: readonly string[];
-  execute: (ai: GoogleGenAI, model: string) => Promise<T>;
-  onFailover?: (nextModel: string, note: string) => void;
+  timeoutMs?: number;
+  execute: (ai: GoogleGenAI, model: string, signal: AbortSignal) => Promise<T>;
+  onFailover?: (nextModel: string, note: string, backendOverride?: RuntimeBackendLabel) => void;
 }): Promise<{
   result: T;
   runtimeBackend: RuntimeBackendLabel;
@@ -191,6 +305,7 @@ async function runGeminiWithVertexFallback<T>(args: {
     provider,
     customApiKey = '',
     models = GEMINI_FALLBACK_MODELS,
+    timeoutMs = MODEL_ATTEMPT_TIMEOUT_MS,
     execute,
     onFailover,
   } = args;
@@ -209,7 +324,13 @@ async function runGeminiWithVertexFallback<T>(args: {
       httpOptions: GEMINI_HTTP_OPTIONS,
     });
     try {
-      const cascaded = await executeGeminiModelCascade({ ai, models, execute, onFailover });
+      const cascaded = await executeGeminiModelCascade({
+        ai,
+        models,
+        timeoutMs,
+        execute,
+        onFailover,
+      });
       return { ...cascaded, runtimeBackend: 'Custom BYOK' };
     } catch (err: unknown) {
       throw new Error(formatProviderError('Gemini BYOK API', err));
@@ -218,7 +339,7 @@ async function runGeminiWithVertexFallback<T>(args: {
 
   // Default Platform Gemini mode: NEVER check or require a client-side custom API key.
   // Use Vertex AI only when USE_VERTEX_AI === "true" on Cloud Run, otherwise process.env.GEMINI_API_KEY directly.
-  const { preferVertexAi, project, location } = getVertexConfig();
+  const { vertexRequested, preferVertexAi, project, location } = getVertexConfig();
   const studioApiKey = (process.env.GEMINI_API_KEY || '').trim();
 
   if (preferVertexAi) {
@@ -232,13 +353,18 @@ async function runGeminiWithVertexFallback<T>(args: {
       const cascaded = await executeGeminiModelCascade({
         ai: vertexAi,
         models,
+        timeoutMs,
         execute,
         onFailover,
       });
       return { ...cascaded, runtimeBackend: 'Vertex AI Cloud Run' };
     } catch (vertexErr: unknown) {
+      const shortVertexReason = summarizeOneLineError(vertexErr);
+      const vertexNote = `Vertex AI (${project}/${location}) fallback → AI Studio Gemini: ${shortVertexReason}`;
       if (studioApiKey) {
         vertexAiUnavailable = true;
+        vertexAiLastFallbackReason = vertexNote;
+        onFailover?.(models[0], vertexNote, 'AI Studio Gemini');
         try {
           const studioAi = new GoogleGenAI({
             apiKey: studioApiKey,
@@ -247,15 +373,20 @@ async function runGeminiWithVertexFallback<T>(args: {
           const cascaded = await executeGeminiModelCascade({
             ai: studioAi,
             models,
+            timeoutMs,
             execute,
             onFailover,
           });
-          return { ...cascaded, runtimeBackend: 'AI Studio Gemini' };
+          return {
+            ...cascaded,
+            failoverNotes: [vertexNote, ...cascaded.failoverNotes],
+            runtimeBackend: 'AI Studio Gemini',
+          };
         } catch (studioErr: unknown) {
           throw new Error(formatProviderError('AI Studio Gemini', studioErr));
         }
       }
-      throw new Error(formatProviderError('Vertex AI Cloud Run', vertexErr));
+      throw new Error(formatProviderError(`Vertex AI (${project}/${location})`, vertexErr));
     }
   }
 
@@ -273,10 +404,17 @@ async function runGeminiWithVertexFallback<T>(args: {
     const cascaded = await executeGeminiModelCascade({
       ai: studioAi,
       models,
+      timeoutMs,
       execute,
       onFailover,
     });
-    return { ...cascaded, runtimeBackend: 'AI Studio Gemini' };
+    const priorVertexNotes =
+      vertexRequested && vertexAiLastFallbackReason ? [vertexAiLastFallbackReason] : [];
+    return {
+      ...cascaded,
+      failoverNotes: [...priorVertexNotes, ...cascaded.failoverNotes],
+      runtimeBackend: 'AI Studio Gemini',
+    };
   } catch (err: unknown) {
     throw new Error(formatProviderError('AI Studio Gemini', err));
   }
@@ -614,7 +752,7 @@ async function callStructuredLLM(args: {
   userPrompt: string;
   geminiSchema: Record<string, unknown>;
   fallbackJsonHint: string;
-  onFailover?: (nextModel: string, note: string) => void;
+  onFailover?: (nextModel: string, note: string, backendOverride?: RuntimeBackendLabel) => void;
 }): Promise<{
   data: unknown;
   runtimeBackend: RuntimeBackendLabel;
@@ -730,17 +868,38 @@ async function callStructuredLLM(args: {
     provider: cfg.provider,
     customApiKey: cfg.customApiKey,
     models: GEMINI_FALLBACK_MODELS,
+    timeoutMs: MODEL_ATTEMPT_TIMEOUT_MS,
     onFailover,
-    execute: async (ai, model) => {
-      const response = await ai.models.generateContent({
-        model,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: geminiSchema,
-        },
-      });
+    execute: async (ai, model, signal) => {
+      const baseConfig = {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: geminiSchema,
+        maxOutputTokens: 4096,
+        abortSignal: signal,
+      };
+      const thinkingLevel = getThinkingLevelForModel(model);
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model,
+          contents: userPrompt,
+          config: {
+            ...baseConfig,
+            thinkingConfig: { thinkingLevel },
+          },
+        });
+      } catch (err: unknown) {
+        if (!isThinkingConfigUnsupportedError(err)) {
+          throw err;
+        }
+        // Gracefully retry immediately without thinkingConfig if this endpoint rejects the field
+        response = await ai.models.generateContent({
+          model,
+          contents: userPrompt,
+          config: baseConfig,
+        });
+      }
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
         throw new Error(`Empty response received from ${model}.`);
@@ -887,10 +1046,11 @@ async function startServer() {
         provider: effectiveProvider,
         customApiKey: effectiveCustomKey,
         models: ['gemini-3.5-transcribe'],
-        execute: async (ai, model) => {
+        execute: async (ai, model, signal) => {
           const response = await ai.models.generateContent({
             model,
             contents: { parts: [audioPart, { text: promptHint }] },
+            config: { abortSignal: signal },
           });
           return (response.text || '').trim();
         },
@@ -935,13 +1095,25 @@ async function startServer() {
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     const sendEvent = (event: string, data: unknown) => {
+      if (res.writableEnded) return;
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
+
+    // Send SSE comment heartbeat every 4s so proxies / Cloud Run never drop idle streams
+    const keepaliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 4000);
+    req.on('close', () => {
+      clearInterval(keepaliveTimer);
+    });
 
     const safeProvider = normalizeProviderId(provider);
     const cfg: ProviderRequestConfig = {
@@ -984,7 +1156,7 @@ async function startServer() {
       {
         agentId: 'qa',
         name: 'Agent 3 · Self-Healing QA & Accessibility',
-        role: 'WCAG AA Contrast, Overflow, Chart Math & Captions',
+        role: 'Instant WCAG AA Contrast, Overflow, Chart Math & Captions',
         status: 'idle',
         summary: 'Waiting for Scene Graph JSON...',
         decisions: [],
@@ -999,14 +1171,19 @@ async function startServer() {
         activeModel,
       });
 
-    const createFailoverHandler = (agentIndex: number) => (nextModel: string, note: string) => {
-      activeModel = nextModel;
-      trace[agentIndex] = {
-        ...trace[agentIndex],
-        decisions: [...trace[agentIndex].decisions, note],
+    const createFailoverHandler =
+      (agentIndex: number) =>
+      (nextModel: string, note: string, backendOverride?: RuntimeBackendLabel) => {
+        activeModel = nextModel;
+        if (backendOverride) {
+          activeRuntimeBackend = backendOverride;
+        }
+        trace[agentIndex] = {
+          ...trace[agentIndex],
+          decisions: [...trace[agentIndex].decisions, note],
+        };
+        emitTrace();
       };
-      emitTrace();
-    };
 
     try {
       // ================================================================
@@ -1247,89 +1424,65 @@ CRITICAL DESIGN RULES:
       emitTrace();
 
       // ================================================================
-      // AGENT 3: Self-Healing QA & Accessibility Agent
+      // AGENT 3: Instant Deterministic Self-Healing QA & Accessibility (<50ms)
       // ================================================================
       const t3 = Date.now();
       trace[2] = {
         ...trace[2],
         status: 'running',
-        summary: 'Auditing chart math, WCAG AA contrast, RTL layout & generating captions...',
+        summary: 'Running instant deterministic WCAG AA contrast, chart math & overflow verification...',
         decisions: [],
       };
       emitTrace();
 
-      // LLM pass for synchronized bottom kinetic captions + editorial QA
-      let llmQaDecisions: string[] = [];
-      let scenesWithCaptions: MotionScene[] = rawScenes;
-      try {
-        const qaSystem = `You are Agent 3 (Self-Healing QA & Accessibility Agent) for VibeMotion Studio.
-Review the synthesized scenes and produce concise, frame-synchronized bottom kinetic captions for every scene (2 caption cues per scene matching startFrame..endFrame).
-${langDirective}`;
-
-        const qaPrompt = `Audit these ${rawScenes.length} scenes and generate synchronized bottom kinetic captions:\n${JSON.stringify(
-          rawScenes.map((s, idx) => ({
-            sceneIndex: idx,
-            title: s.title,
-            durationInFrames: s.durationInFrames,
-            texts: (s.layers || []).map((l) => ({
-              type: l.type,
-              text: l.props?.text,
-              subtext: l.props?.subtext,
-              chartValues: l.type === 'bar-chart' ? l.props?.chartValues : undefined,
-            })),
-          }))
-        )}`;
-
-        let qaFailoverNotes: string[] = [];
-        const qaResult = await callStructuredLLM({
-          cfg,
-          systemInstruction: qaSystem,
-          userPrompt: qaPrompt,
-          geminiSchema: QA_CAPTIONS_SCHEMA,
-          fallbackJsonHint:
-            'Return JSON: { auditSummary, accessibilityDecisions: ["..."], sceneCaptions: [{ sceneIndex, captions: [{ id, startFrame, endFrame, text, secondaryText?, direction: "ltr"|"rtl" }] }] }.',
-          onFailover: createFailoverHandler(2),
-        });
-        activeRuntimeBackend = qaResult.runtimeBackend;
-        activeModel = qaResult.modelUsed;
-        qaFailoverNotes = qaResult.failoverNotes;
-        const qaReview = qaResult.data as {
-          auditSummary?: string;
-          accessibilityDecisions?: string[];
-          sceneCaptions?: Array<{ sceneIndex: number; captions: SceneCaption[] }>;
-        };
-
-        if (Array.isArray(qaReview.accessibilityDecisions)) {
-          llmQaDecisions = [...qaFailoverNotes, ...qaReview.accessibilityDecisions.slice(0, 2)];
-        } else if (qaFailoverNotes.length > 0) {
-          llmQaDecisions = qaFailoverNotes;
+      // Hydrate synchronized kinetic captions directly from Agent 1's storyboard cues (zero 3rd LLM latency)
+      const scenesWithStoryboardCaptions: MotionScene[] = rawScenes.map((sc, idx) => {
+        if (Array.isArray(sc.captions) && sc.captions.length > 0) {
+          return sc;
         }
-        if (Array.isArray(qaReview.sceneCaptions)) {
-          scenesWithCaptions = rawScenes.map((sc, idx) => {
-            const match = qaReview.sceneCaptions?.find((item) => item.sceneIndex === idx);
-            if (match && Array.isArray(match.captions) && match.captions.length > 0) {
-              return { ...sc, captions: match.captions };
-            }
-            return sc;
+        const plan = plannedScenes[idx];
+        const dur = Math.max(60, Math.min(600, Math.round(sc.durationInFrames || plan?.durationInFrames || 150)));
+        const line1 = (plan?.captionLine1 || plan?.headline || '').trim();
+        const line2 = (plan?.captionLine2 || plan?.subtext || '').trim();
+        const dir: 'ltr' | 'rtl' =
+          plan?.direction === 'rtl' || languageMode === 'ur-rtl' ? 'rtl' : 'ltr';
+        const derivedCaptions: SceneCaption[] = [];
+        if (line1 && line2 && line2 !== line1) {
+          const mid = Math.round(dur * 0.5);
+          derivedCaptions.push(
+            { id: `cap-${idx}-0`, startFrame: 0, endFrame: mid, text: line1, direction: dir },
+            { id: `cap-${idx}-1`, startFrame: mid, endFrame: dur, text: line2, direction: dir }
+          );
+        } else if (line1) {
+          derivedCaptions.push({
+            id: `cap-${idx}-0`,
+            startFrame: 0,
+            endFrame: dur,
+            text: line1,
+            direction: dir,
           });
         }
-      } catch {
-        // Deterministic QA healer below guarantees captions & full accessibility compliance
-      }
+        return derivedCaptions.length > 0 ? { ...sc, captions: derivedCaptions } : sc;
+      });
 
       // Deterministic programmatic QA self-healing (WCAG luminance math, overflow clamp, chart integrity, RTL enforcement)
-      const healed = runDeterministicQaHeal(scenesWithCaptions, languageMode, aspectRatio);
-      const combinedDecisions = [...llmQaDecisions, ...healed.auditLog].slice(0, 5);
+      const healed = runDeterministicQaHeal(
+        scenesWithStoryboardCaptions,
+        languageMode,
+        aspectRatio
+      );
+      const qaDurationMs = Math.max(1, Date.now() - t3);
+      const totalCaptions = healed.scenes.reduce((acc, s) => acc + (s.captions?.length || 0), 0);
 
       trace[2] = {
         ...trace[2],
         status: healed.healedCount > 0 ? 'healed' : 'completed',
-        durationMs: Date.now() - t3,
+        durationMs: qaDurationMs,
         summary:
           healed.healedCount > 0
-            ? `Self-healed ${healed.healedCount} QA items · Verified WCAG AA & synchronized captions`
-            : `Passed WCAG AA, chart math & RTL verification · Captions synced`,
-        decisions: combinedDecisions,
+            ? `Self-healed ${healed.healedCount} QA items in ${qaDurationMs}ms · Verified WCAG AA & ${totalCaptions} captions`
+            : `Passed WCAG AA, chart math & overflow audit in ${qaDurationMs}ms · ${totalCaptions} captions synced`,
+        decisions: healed.auditLog.slice(0, 5),
       };
       emitTrace();
 
@@ -1355,6 +1508,8 @@ ${langDirective}`;
       }
       sendEvent('error', { error: msg, trace });
       res.end();
+    } finally {
+      clearInterval(keepaliveTimer);
     }
   });
 

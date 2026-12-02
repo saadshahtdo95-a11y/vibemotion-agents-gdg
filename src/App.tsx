@@ -374,7 +374,7 @@ export default function App() {
   const [platformDefaultBackend, setPlatformDefaultBackend] =
     useState<RuntimeBackendLabel>('AI Studio Gemini');
   const [liveRuntimeBackend, setLiveRuntimeBackend] = useState<RuntimeBackendLabel | null>(null);
-  const [liveModelName, setLiveModelName] = useState<string>('gemini-4-hydrogen');
+  const [liveModelName, setLiveModelName] = useState<string>('gemini-3.5-flash-lite');
 
   // Firebase Auth & Cloud Project Persistence state
   const [authUser, setAuthUser] = useState<User | null>(null);
