@@ -690,8 +690,10 @@ function drawFreeformElement(
     }
 
     case 'polygon': {
+      let renderedVertices: Array<{ x: number; y: number }> = [];
       if (el.points && el.points.length >= 3) {
         const pts = el.points.map((pt) => ({ x: pt.x * unit, y: pt.y * unit }));
+        renderedVertices = pts;
         // Fill closed shape scaled smoothly by drawProgress
         if (fillAlpha > 0 && drawProg > 0.1) {
           ctx.save();
@@ -744,6 +746,7 @@ function drawFreeformElement(
           const ang = (i / sides) * Math.PI * 2 - Math.PI / 2;
           const px = Math.cos(ang) * r;
           const py = Math.sin(ang) * r;
+          renderedVertices.push({ x: px, y: py });
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
@@ -753,6 +756,81 @@ function drawFreeformElement(
         ctx.strokeStyle = strokeCol;
         ctx.lineWidth = strokeW;
         ctx.stroke();
+      }
+
+      // Crisp geometric vertex dots & outward labels (e.g. A, B, C, D)
+      if (renderedVertices.length >= 3 && el.vertexLabels && el.vertexLabels.length > 0 && drawProg > 0.2) {
+        const centX =
+          renderedVertices.reduce((acc, p) => acc + p.x, 0) / renderedVertices.length;
+        const centY =
+          renderedVertices.reduce((acc, p) => acc + p.y, 0) / renderedVertices.length;
+        const vFontSize = (el.fontSize ?? 22) * unit;
+
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha *= Math.min(1, (drawProg - 0.15) * 2.2);
+
+        renderedVertices.forEach((pt, idx) => {
+          const label = el.vertexLabels?.[idx]?.trim();
+          // Crisp vertex anchor dot
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 4.5 * unit, 0, Math.PI * 2);
+          ctx.fillStyle = '#F8FAFC';
+          ctx.fill();
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1.6 * unit;
+          ctx.stroke();
+
+          if (!label) return;
+          const vx = pt.x - centX;
+          const vy = pt.y - centY;
+          const dist = Math.hypot(vx, vy) || 1;
+          const lx = pt.x + (vx / dist) * 28 * unit;
+          const ly = pt.y + (vy / dist) * 28 * unit;
+          const vUrdu = isUrduText(label);
+
+          ctx.direction = vUrdu ? 'rtl' : 'ltr';
+          ctx.font = buildFontString(700, vFontSize, vUrdu, !vUrdu);
+          const tw = ctx.measureText(label).width;
+          const pillW = Math.max(28 * unit, tw + 16 * unit);
+          const pillH = Math.max(26 * unit, vFontSize * (vUrdu ? 1.65 : 1.25));
+
+          roundRectPath(ctx, lx - pillW / 2, ly - pillH / 2, pillW, pillH, 7 * unit);
+          ctx.fillStyle = 'rgba(11, 12, 16, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = hexToRgba(strokeCol, 0.72);
+          ctx.lineWidth = 1.3 * unit;
+          ctx.stroke();
+
+          ctx.fillStyle = '#F8FAFC';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, lx, ly);
+        });
+        ctx.restore();
+      }
+
+      if (el.text && drawProg > 0.35) {
+        const polyUrdu = isUrduText(el.text) || isLayerRtl(layer, el.text);
+        const centX =
+          renderedVertices.length > 0
+            ? renderedVertices.reduce((acc, p) => acc + p.x, 0) / renderedVertices.length
+            : 0;
+        const centY =
+          renderedVertices.length > 0
+            ? renderedVertices.reduce((acc, p) => acc + p.y, 0) / renderedVertices.length
+            : 0;
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+        ctx.direction = polyUrdu ? 'rtl' : 'ltr';
+        ctx.font = buildFontString(600, (el.fontSize ?? 22) * unit, polyUrdu, !polyUrdu);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(el.text, centX, centY);
+        ctx.restore();
       }
       break;
     }
@@ -794,6 +872,11 @@ function drawFreeformElement(
       ctx.lineCap = 'round';
       ctx.stroke();
 
+      const segDx = exFull - sx;
+      const segDy = eyFull - sy;
+      const segLen = Math.hypot(segDx, segDy);
+      const segAngle = Math.atan2(segDy, segDx);
+
       if (el.kind === 'arrow' && drawProg > 0.15) {
         const angle = Math.atan2(ey - sy, ex - sx);
         const headLen = Math.max(10 * unit, strokeW * 3.8);
@@ -812,21 +895,154 @@ function drawFreeformElement(
         ctx.fillStyle = strokeCol;
         ctx.fill();
       }
+
+      // Parallel side chevrons (> or >>) centered along segment
+      if (el.parallelTicks && el.parallelTicks > 0 && drawProg > 0.55 && segLen > 24 * unit) {
+        const pCount = Math.max(1, Math.min(3, Math.round(el.parallelTicks)));
+        const midX = (sx + exFull) * 0.5;
+        const midY = (sy + eyFull) * 0.5;
+        const chevSize = Math.max(8 * unit, strokeW * 2.5);
+        const spacing = 10 * unit;
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.translate(midX, midY);
+        ctx.rotate(segAngle);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = Math.max(2 * unit, strokeW * 0.85);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 0; i < pCount; i++) {
+          const offsetX = (i - (pCount - 1) / 2) * spacing;
+          ctx.beginPath();
+          ctx.moveTo(offsetX - chevSize * 0.6, -chevSize * 0.72);
+          ctx.lineTo(offsetX + chevSize * 0.55, 0);
+          ctx.lineTo(offsetX - chevSize * 0.6, chevSize * 0.72);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Congruence perpendicular hash ticks (| or ||) along segment
+      if (el.tickMarks && el.tickMarks > 0 && drawProg > 0.55 && segLen > 24 * unit) {
+        const tCount = Math.max(1, Math.min(3, Math.round(el.tickMarks)));
+        const tPos = el.parallelTicks && el.parallelTicks > 0 ? 0.34 : 0.5;
+        const tx = sx + segDx * tPos;
+        const ty = sy + segDy * tPos;
+        const tickHalf = Math.max(8 * unit, strokeW * 2.4);
+        const spacing = 7 * unit;
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.translate(tx, ty);
+        ctx.rotate(segAngle);
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = Math.max(2 * unit, strokeW * 0.8);
+        ctx.lineCap = 'round';
+        for (let i = 0; i < tCount; i++) {
+          const offsetX = (i - (tCount - 1) / 2) * spacing;
+          ctx.beginPath();
+          ctx.moveTo(offsetX, -tickHalf);
+          ctx.lineTo(offsetX, tickHalf);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Crisp midpoint label offset perpendicularly from segment
+      if (el.text && drawProg > 0.45 && segLen > 12 * unit) {
+        const lineUrdu = isUrduText(el.text);
+        const midX = (sx + exFull) * 0.5;
+        const midY = (sy + eyFull) * 0.5;
+        // Normal pointing visually upward where possible
+        let nx = -segDy / segLen;
+        let ny = segDx / segLen;
+        if (ny > 0.25) {
+          nx = -nx;
+          ny = -ny;
+        }
+        const labelOffset = 24 * unit;
+        const lx = midX + nx * labelOffset;
+        const ly = midY + ny * labelOffset;
+        const fSize = (el.fontSize ?? 19) * unit;
+
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+        ctx.direction = lineUrdu ? 'rtl' : 'ltr';
+        ctx.font = buildFontString(600, fSize, lineUrdu, !lineUrdu);
+        const tw = ctx.measureText(el.text).width;
+        const pw = tw + 18 * unit;
+        const ph = fSize * (lineUrdu ? 1.65 : 1.35);
+
+        roundRectPath(ctx, lx - pw / 2, ly - ph / 2, pw, ph, 6 * unit);
+        ctx.fillStyle = 'rgba(11, 12, 16, 0.88)';
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(strokeCol, 0.5);
+        ctx.lineWidth = 1.1 * unit;
+        ctx.stroke();
+
+        ctx.fillStyle = '#F8FAFC';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(el.text, lx, ly);
+        ctx.restore();
+      }
       break;
     }
 
     case 'arc': {
-      const r = (el.radius ?? 80) * unit;
+      const r = Math.max(8 * unit, (el.radius ?? 54) * unit);
       const startDeg = el.startAngle ?? 0;
       const endDeg = el.endAngle ?? 90;
       const startRad = (startDeg * Math.PI) / 180;
       const sweepRad = ((endDeg - startDeg) * drawProg * Math.PI) / 180;
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(4, r), startRad, startRad + sweepRad, sweepRad < 0);
+      const ccw = sweepRad < 0;
+
+      // Subtle shaded angle sector wedge when fillOpacity > 0
+      if (el.fillOpacity !== undefined && el.fillOpacity > 0 && Math.abs(sweepRad) > 0.04) {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, r, startRad, startRad + sweepRad, ccw);
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(fillCol, Math.min(0.55, el.fillOpacity));
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Single or double concentric arcs for equal opposite angle notation
+      const arcCount = Math.max(1, Math.min(3, Math.round(el.arcCount ?? 1)));
+      const arcGap = Math.max(6 * unit, strokeW * 2.1);
       ctx.strokeStyle = strokeCol;
       ctx.lineWidth = Math.max(2 * unit, strokeW);
       ctx.lineCap = 'round';
-      ctx.stroke();
+      for (let i = 0; i < arcCount; i++) {
+        const ringR = Math.max(6 * unit, r - i * arcGap);
+        ctx.beginPath();
+        ctx.arc(0, 0, ringR, startRad, startRad + sweepRad, ccw);
+        ctx.stroke();
+      }
+
+      // Angle label along bisector (e.g. α, β, 120°, 60°, زاویہ)
+      if (el.text && drawProg > 0.35) {
+        const midRad = startRad + sweepRad * 0.5;
+        const labelR = r + 22 * unit;
+        const lx = Math.cos(midRad) * labelR;
+        const ly = Math.sin(midRad) * labelR;
+        const arcUrdu = isUrduText(el.text);
+        const fSize = (el.fontSize ?? 20) * unit;
+
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+        ctx.direction = arcUrdu ? 'rtl' : 'ltr';
+        ctx.font = buildFontString(700, fSize, arcUrdu, !arcUrdu);
+        ctx.fillStyle = strokeCol;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(el.text, lx, ly);
+        ctx.restore();
+      }
       break;
     }
 

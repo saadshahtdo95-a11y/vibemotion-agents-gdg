@@ -105,6 +105,10 @@ export interface FreeformElement {
   radius?: number;
   sides?: number;
   points?: Array<{ x: number; y: number }>; // Exact vertex coordinates for polygon
+  vertexLabels?: string[]; // Optional vertex letters e.g. ["A", "B", "C", "D"]
+  parallelTicks?: number; // 1 or 2 chevron arrows on line to indicate parallel sides
+  tickMarks?: number; // 1 or 2 congruence hash ticks on line to indicate equal sides
+  arcCount?: number; // 1 or 2 concentric arcs to denote matching opposite angles
   startAngle?: number; // Degrees for arc
   endAngle?: number; // Degrees for arc
   drawProgress?: number; // 0.0 - 1.0 stroke draw progress
@@ -220,18 +224,20 @@ export interface AudioTrack {
 export interface AudioClip {
   id: string;
   trackId: string;
+  sourceBufferId: string; // Shared key into Web Audio AudioBuffer registry (zero RAM duplication on splits)
   name: string;
   sourceType: 'upload' | 'beat';
   beatPreset?: StudioBeatPreset;
-  startFrame: number; // Global timeline start frame (30 FPS)
-  endFrame: number; // Global timeline end frame (30 FPS)
-  trimOffsetFrames: number; // Offset into audio buffer in frames (30 FPS)
-  totalDurationFrames: number; // Native length of audio buffer in frames
+  timelineStart: number; // Seconds on the continuous global video timeline where the clip plays
+  sourceOffset: number; // Seconds into the original uploaded song where playback starts (e.g. 72.5s chorus)
+  clipDuration: number; // How many seconds of the song play inside the video
+  sourceTotalDuration: number; // Full native duration of the uploaded MP3/WAV or beat in seconds
   volume: number; // 0.0 to 1.5 (0% to 150%)
   fadeInSec: number; // 0.0 to 4.0
   fadeOutSec: number; // 0.0 to 4.0
   muted?: boolean;
-  peaks: number[]; // Normalized 0..1 waveform bar heights for visual rendering
+  fullSourcePeaks: number[]; // Full-song normalized 0..1 waveform bars (for Pick Song Section drawer & non-destructive slicing)
+  peaks: number[]; // Sliced normalized 0..1 waveform bars matching [sourceOffset, sourceOffset + clipDuration]
 }
 
 export type AIProviderId =

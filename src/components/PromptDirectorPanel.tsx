@@ -21,6 +21,7 @@ import {
   Mic,
   MicOff,
   Plus,
+  RotateCcw,
   Send,
   Shield,
   ShieldCheck,
@@ -60,14 +61,17 @@ interface PromptDirectorPanelProps {
   onSelectLayer: (id: string) => void;
   onDeleteLayer: (id: string) => void;
   onInsertSkill: (skill: MotionSkillItem) => void;
-  onSubmitPrompt: (prompt: string) => Promise<void>;
+  onSubmitPrompt: (prompt: string) => Promise<boolean>;
   isGenerating: boolean;
   lastGenerationNote: string | null;
-  offlineWarning: string | null;
-  onDismissOfflineWarning: () => void;
+  generationError: string | null;
+  onDismissGenerationError: () => void;
+  onRetryLastPrompt?: () => void;
+  onOpenEngineModal: () => void;
   agentTrace: AgentStepTrace[];
   engineSettings: AIEngineSettings;
   runtimeBackend: RuntimeBackendLabel;
+  activeModel?: string;
   onRuntimeBackendChange?: (backend: RuntimeBackendLabel) => void;
 }
 
@@ -83,9 +87,9 @@ const SKILL_ICONS: Record<string, React.ReactNode> = {
 };
 
 const QUICK_PROMPTS = [
+  'Animated parallelogram geometry explainer showing opposite parallel sides AB ∥ DC, equal opposite angle arcs, dashed diagonals, and bilingual Urdu + English callouts',
   'Pythagorean theorem proof animation with right triangle and growing a², b², c² squares',
   'Fintech Q4 launch reel with +185% ARR bar chart in emerald',
-  'Before vs After AI workflow comparison from 22% to 96%',
 ];
 
 interface SpeechRecognitionInstance {
@@ -148,11 +152,14 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   onSubmitPrompt,
   isGenerating,
   lastGenerationNote,
-  offlineWarning,
-  onDismissOfflineWarning,
+  generationError,
+  onDismissGenerationError,
+  onRetryLastPrompt,
+  onOpenEngineModal,
   agentTrace,
   engineSettings,
   runtimeBackend,
+  activeModel,
   onRuntimeBackendChange,
 }) => {
   const [promptText, setPromptText] = useState('');
@@ -198,6 +205,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
       }
       const audioBase64 = btoa(binary);
 
+      const isByokGemini = engineSettings.provider === 'byok-gemini';
       const res = await fetch('/api/audio/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -205,8 +213,8 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
           audioBase64,
           mimeType: audioBlob.type || 'audio/webm',
           languageMode,
-          provider: engineSettings.provider,
-          customApiKey: engineSettings.geminiApiKey,
+          provider: isByokGemini ? 'byok-gemini' : 'platform-gemini',
+          customApiKey: isByokGemini ? engineSettings.geminiApiKey.trim() : '',
         }),
       });
       if (!res.ok) {
@@ -364,8 +372,10 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promptText.trim() || isGenerating) return;
-    await onSubmitPrompt(promptText.trim());
-    setPromptText('');
+    const succeeded = await onSubmitPrompt(promptText.trim());
+    if (succeeded) {
+      setPromptText('');
+    }
   };
 
   const handleSelectSmePreset = (preset: PakistanSmePreset) => {
@@ -605,26 +615,47 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     </button>
                   </form>
 
-                  {/* Explicit Offline Fallback Warning Banner (Never Silent) */}
-                  {offlineWarning && (
-                    <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/40 text-[11px] text-amber-200 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold flex items-center gap-1.5 text-amber-300">
+                  {/* Explicit Provider Error Banner with Retry & API Key Settings (No Silent Placeholder Slop) */}
+                  {generationError && (
+                    <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/40 text-[11px] text-rose-100 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold flex items-center gap-1.5 text-rose-300">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          Offline Fallback Used
+                          AI Generation Error
                         </span>
                         <button
                           type="button"
-                          onClick={onDismissOfflineWarning}
-                          className="text-amber-300/70 hover:text-amber-100 cursor-pointer"
-                          aria-label="Dismiss offline warning"
+                          onClick={onDismissGenerationError}
+                          className="text-rose-300/70 hover:text-rose-100 cursor-pointer"
+                          aria-label="Dismiss generation error"
                         >
                           <X className="w-3 h-3" />
                         </button>
                       </div>
-                      <p className="text-[10px] text-amber-200/85 leading-snug">
-                        {offlineWarning}
+                      <p className="text-[10px] text-rose-100/90 leading-relaxed break-words">
+                        {generationError}
                       </p>
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        {onRetryLastPrompt && (
+                          <button
+                            type="button"
+                            onClick={onRetryLastPrompt}
+                            disabled={isGenerating}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-[10px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Retry</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onOpenEngineModal}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0B0C10] hover:bg-[#191C26] border border-[#2A2F3D] text-slate-200 text-[10px] font-medium transition-colors cursor-pointer"
+                        >
+                          <KeyRound className="w-3 h-3 text-amber-400" />
+                          <span>API Settings</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -672,27 +703,39 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
 
                     {traceOpen && (
                       <div className="border-t border-[#1E212B]">
-                        {/* Active Platform Runtime Badge */}
+                        {/* Active Platform Runtime & Model Badge */}
                         <div className="px-2.5 py-1.5 bg-[#0F1117] border-b border-[#1E212B] flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-medium text-slate-500">Backend</span>
-                          <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
+                          <span className="text-[10px] font-medium text-slate-500 shrink-0">Backend</span>
+                          {(() => {
+                            const shortBackend =
                               runtimeBackend === 'Vertex AI Cloud Run'
-                                ? 'bg-[#10B981]/12 text-[#34D399] border-[#10B981]/30'
-                                : runtimeBackend === 'Custom BYOK'
-                                ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
-                                : 'bg-[#6366F1]/12 text-[#A5B4FC] border-[#6366F1]/30'
-                            }`}
-                          >
-                            {runtimeBackend === 'Vertex AI Cloud Run' ? (
-                              <Cloud className="w-2.5 h-2.5 shrink-0" />
-                            ) : runtimeBackend === 'Custom BYOK' ? (
-                              <KeyRound className="w-2.5 h-2.5 shrink-0" />
-                            ) : (
-                              <Cpu className="w-2.5 h-2.5 shrink-0" />
-                            )}
-                            <span>{runtimeBackend}</span>
-                          </span>
+                                ? 'Vertex AI'
+                                : runtimeBackend;
+                            const badgeText = activeModel
+                              ? `${shortBackend} · ${activeModel}`
+                              : runtimeBackend;
+                            return (
+                              <span
+                                title={badgeText}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border max-w-[215px] min-w-0 ${
+                                  runtimeBackend === 'Vertex AI Cloud Run'
+                                    ? 'bg-[#10B981]/12 text-[#34D399] border-[#10B981]/30'
+                                    : runtimeBackend === 'Custom BYOK'
+                                    ? 'bg-amber-500/12 text-amber-300 border-amber-500/30'
+                                    : 'bg-[#6366F1]/12 text-[#A5B4FC] border-[#6366F1]/30'
+                                }`}
+                              >
+                                {runtimeBackend === 'Vertex AI Cloud Run' ? (
+                                  <Cloud className="w-2.5 h-2.5 shrink-0" />
+                                ) : runtimeBackend === 'Custom BYOK' ? (
+                                  <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                                ) : (
+                                  <Cpu className="w-2.5 h-2.5 shrink-0" />
+                                )}
+                                <span className="truncate">{badgeText}</span>
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         <div className="divide-y divide-[#1E212B]/80">
@@ -749,7 +792,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     )}
                   </div>
 
-                  {lastGenerationNote && !offlineWarning && (
+                  {lastGenerationNote && !generationError && (
                     <div className="text-[11px] text-[#10B981] bg-[#0B0C10] border border-[#1E212B] rounded-md px-2.5 py-1.5 leading-snug">
                       {lastGenerationNote}
                     </div>

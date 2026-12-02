@@ -14,23 +14,63 @@ export const STUDIO_BEATS: StudioBeatInfo[] = [
   { id: 'pop-click', label: 'Pop Click', bpm: 118, vibe: 'Modern SaaS demo pluck groove' },
 ];
 
-// In-memory store mapping audioClipId -> decoded Web Audio AudioBuffer
+// Shared in-memory store mapping sourceBufferId -> decoded Web Audio AudioBuffer
+// Split clips share the same sourceBufferId so browser RAM is never duplicated.
 const bufferRegistry = new Map<string, AudioBuffer>();
 
-export function getAudioBuffer(clipId: string): AudioBuffer | undefined {
-  return bufferRegistry.get(clipId);
+export function getAudioBuffer(bufferId: string): AudioBuffer | undefined {
+  return bufferRegistry.get(bufferId);
 }
 
-export function setAudioBuffer(clipId: string, buffer: AudioBuffer): void {
-  bufferRegistry.set(clipId, buffer);
+export function setAudioBuffer(bufferId: string, buffer: AudioBuffer): void {
+  bufferRegistry.set(bufferId, buffer);
 }
 
-export function cloneAudioBufferRef(sourceClipId: string, targetClipId: string): void {
-  const buf = bufferRegistry.get(sourceClipId);
-  if (buf) bufferRegistry.set(targetClipId, buf);
+export function releaseAudioBuffer(bufferId: string): void {
+  bufferRegistry.delete(bufferId);
 }
 
-export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 140): number[] {
+/**
+ * Releases any decoded AudioBuffers no longer referenced by any live AudioClip,
+ * keeping browser RAM light when tracks or clips are deleted.
+ */
+export function pruneUnusedAudioBuffers(activeBufferIds: Set<string>): void {
+  for (const key of Array.from(bufferRegistry.keys())) {
+    if (!activeBufferIds.has(key)) {
+      bufferRegistry.delete(key);
+    }
+  }
+}
+
+export function formatAudioClock(seconds: number, showTenths = false): string {
+  const clamped = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped - mins * 60;
+  if (showTenths) {
+    const whole = Math.floor(secs);
+    const tenth = Math.floor((secs - whole) * 10 + 0.0001);
+    return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenth}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(Math.floor(secs)).padStart(2, '0')}`;
+}
+
+export function parseAudioClockInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(':')) {
+    const parts = trimmed.split(':');
+    if (parts.length !== 2) return null;
+    const mins = Number(parts[0]);
+    const secs = Number(parts[1]);
+    if (!Number.isFinite(mins) || !Number.isFinite(secs) || mins < 0 || secs < 0) return null;
+    return mins * 60 + secs;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+
+export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 240): number[] {
   const channel = buffer.getChannelData(0);
   const blockSize = Math.max(1, Math.floor(channel.length / barCount));
   const raw: number[] = [];
@@ -53,6 +93,38 @@ export function extractWaveformPeaks(buffer: AudioBuffer, barCount = 140): numbe
 }
 
 /**
+ * Dynamically slices the exact visual waveform peaks from `fullSourcePeaks`
+ * for any non-destructive [sourceOffset, sourceOffset + clipDuration] window.
+ */
+export function slicePeaksForWindow(
+  fullSourcePeaks: number[],
+  sourceOffset: number,
+  clipDuration: number,
+  sourceTotalDuration: number,
+  sourceType: 'upload' | 'beat',
+  barCount = 96
+): number[] {
+  if (!fullSourcePeaks || fullSourcePeaks.length === 0) {
+    return Array.from({ length: barCount }, () => 0.35);
+  }
+  const totalDur = Math.max(0.1, sourceTotalDuration);
+  const len = fullSourcePeaks.length;
+  const result: number[] = [];
+  for (let i = 0; i < barCount; i++) {
+    const ratio = barCount > 1 ? i / (barCount - 1) : 0;
+    let sampleSec = sourceOffset + ratio * Math.max(0.05, clipDuration);
+    if (sourceType === 'beat') {
+      sampleSec = ((sampleSec % totalDur) + totalDur) % totalDur;
+    } else {
+      sampleSec = Math.max(0, Math.min(totalDur, sampleSec));
+    }
+    const idx = Math.min(len - 1, Math.max(0, Math.floor((sampleSec / totalDur) * (len - 1))));
+    result.push(fullSourcePeaks[idx]);
+  }
+  return result;
+}
+
+/**
  * Synthesizes a rich, musical 16-second stereo AudioBuffer using OfflineAudioContext
  * so users get instant studio-quality background beats with real waveforms & WebM export muxing.
  */
@@ -67,7 +139,6 @@ export async function synthesizeStudioBeat(
   master.gain.value = 0.65;
   master.connect(offline.destination);
 
-  // Subtle noise buffer for hi-hats & clicks
   const noiseLen = Math.floor(sampleRate * 0.2);
   const noiseBuffer = offline.createBuffer(1, noiseLen, sampleRate);
   const noiseData = noiseBuffer.getChannelData(0);
@@ -135,7 +206,7 @@ export async function synthesizeStudioBeat(
 
   if (preset === 'upbeat-tech') {
     const bpm = 124;
-    const step = 60 / bpm / 4; // 16th note
+    const step = 60 / bpm / 4;
     const arp = [220, 261.63, 329.63, 392.0, 440.0, 392.0, 329.63, 293.66];
     const bass = [110, 110, 87.31, 98.0];
     let idx = 0;
@@ -154,10 +225,10 @@ export async function synthesizeStudioBeat(
     }
   } else if (preset === 'ambient-synth') {
     const chords = [
-      [130.81, 196.0, 246.94, 329.63], // Cmaj7
-      [110.0, 164.81, 220.0, 261.63], // Am7
-      [87.31, 130.81, 174.61, 261.63], // Fmaj7
-      [98.0, 146.83, 196.0, 293.66], // G6
+      [130.81, 196.0, 246.94, 329.63],
+      [110.0, 164.81, 220.0, 261.63],
+      [87.31, 130.81, 174.61, 261.63],
+      [98.0, 146.83, 196.0, 293.66],
     ];
     const chordDur = 4.0;
     for (let c = 0; c * chordDur < durationSec; c++) {
@@ -193,7 +264,6 @@ export async function synthesizeStudioBeat(
         osc2.stop(start + chordDur + 0.05);
       });
     }
-    // Gentle sub pulse
     const beat = 60 / 92;
     for (let t = 0; t < durationSec; t += beat * 2) {
       triggerKick(t, 82, 0.25, 0.35);
@@ -201,7 +271,7 @@ export async function synthesizeStudioBeat(
   } else if (preset === 'cinematic-pulse') {
     const bpm = 110;
     const step = 60 / bpm / 4;
-    const rootSeq = [55.0, 55.0, 65.41, 49.0]; // A1, A1, C2, G1
+    const rootSeq = [55.0, 55.0, 65.41, 49.0];
     let idx = 0;
     for (let t = 0; t < durationSec; t += step) {
       const bar = Math.floor(idx / 16) % rootSeq.length;
@@ -217,17 +287,15 @@ export async function synthesizeStudioBeat(
       idx++;
     }
   } else {
-    // pop-click
     const bpm = 118;
     const step = 60 / bpm / 4;
-    const melody = [523.25, 0, 659.25, 0, 587.33, 659.25, 783.99, 0, 659.25, 0, 523.25, 0, 440, 0, 493.88, 0];
+    const melody = [
+      523.25, 0, 659.25, 0, 587.33, 659.25, 783.99, 0, 659.25, 0, 523.25, 0, 440, 0, 493.88, 0,
+    ];
     let idx = 0;
     for (let t = 0; t < durationSec; t += step) {
       if (idx % 4 === 0) triggerKick(t, 130, 0.12, 0.55);
-      if (idx % 8 === 4) {
-        // Crisp snap/click
-        triggerHat(t, 0.055, 0.28, 2200);
-      }
+      if (idx % 8 === 4) triggerHat(t, 0.055, 0.28, 2200);
       if (idx % 2 === 1) triggerHat(t, 0.025, 0.08, 9000);
       const m = melody[idx % melody.length];
       if (m > 0) {
@@ -243,7 +311,9 @@ export async function synthesizeStudioBeat(
 
 export async function decodeUploadedAudioFile(file: File): Promise<AudioBuffer> {
   const arrayBuf = await file.arrayBuffer();
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
   try {
     return await ctx.decodeAudioData(arrayBuf.slice(0));
@@ -284,7 +354,7 @@ export function resolveActiveAudioMix(
       Math.min(1.8, clip.volume * (track ? track.volume : 1))
     );
     if (effectiveGain <= 0.001) continue;
-    if (!bufferRegistry.get(clip.id)) continue;
+    if (!bufferRegistry.get(clip.sourceBufferId)) continue;
     mix.push({ clip, effectiveGain });
   }
   return mix;
@@ -296,24 +366,25 @@ export interface ScheduledAudioSession {
   stopSmoothly: () => void;
 }
 
-const RAMP_SEC = 0.02; // 20ms linear ramp eliminates digital clicks, pops, and scene-cut bumps
+const RAMP_SEC = 0.02; // 20ms linear ramp eliminates clicks, pops, and scene-cut bumps
 
 /**
- * Schedules all active multi-track AudioClips on a target AudioContext starting at continuous
- * `globalTimeSeconds`. Applies a 20ms linear ramp on start & stop and smooth clip fade envelopes.
- * Used identically for live continuous playback AND MediaRecorder .webm export muxing.
+ * Schedules all active multi-track AudioClips strictly against the continuous
+ * Global Video Clock (`startGlobalTimeSeconds`), completely decoupled from scene switches.
+ * Honors non-destructive `timelineStart`, `sourceOffset`, `clipDuration`, `sourceTotalDuration`,
+ * and explicitly disconnects all Web Audio nodes on completion or teardown.
  */
 export function scheduleClipsOnContext(
   ctx: AudioContext,
   destination: AudioNode,
   clips: AudioClip[],
-  startGlobalFrame: number,
-  fps = 30,
+  startGlobalTimeSeconds: number,
   tracks?: AudioTrack[]
 ): ScheduledAudioSession {
   const activeNodes: AudioBufferSourceNode[] = [];
+  const activeGains: GainNode[] = [];
   const now = ctx.currentTime;
-  const playheadSec = Math.max(0, startGlobalFrame / fps);
+  const playheadSec = Math.max(0, startGlobalTimeSeconds);
 
   const masterGain = ctx.createGain();
   masterGain.gain.setValueAtTime(0.0001, now);
@@ -323,30 +394,37 @@ export function scheduleClipsOnContext(
   const mix = resolveActiveAudioMix(clips, tracks);
 
   for (const { clip, effectiveGain } of mix) {
-    const buffer = bufferRegistry.get(clip.id);
+    const buffer = bufferRegistry.get(clip.sourceBufferId);
     if (!buffer) continue;
 
-    const clipStartSec = clip.startFrame / fps;
-    const clipEndSec = clip.endFrame / fps;
+    const clipStartSec = Math.max(0, clip.timelineStart);
+    const clipDurationSec = Math.max(0.05, clip.clipDuration);
+    const clipEndSec = clipStartSec + clipDurationSec;
     if (clipEndSec <= playheadSec) continue;
 
-    const clipDurationSec = Math.max(0.05, clipEndSec - clipStartSec);
     const delaySec = Math.max(0, clipStartSec - playheadSec);
     const elapsedIntoClip = Math.max(0, playheadSec - clipStartSec);
     const remainingSec = Math.max(0.03, clipDurationSec - elapsedIntoClip);
 
-    const bufferOffset =
-      (clip.trimOffsetFrames / fps + elapsedIntoClip) % Math.max(0.1, buffer.duration);
+    const isBeat = clip.sourceType === 'beat';
+    const rawBufferOffset = Math.max(0, clip.sourceOffset) + elapsedIntoClip;
+    const bufferOffset = isBeat
+      ? rawBufferOffset % Math.max(0.1, buffer.duration)
+      : Math.min(Math.max(0, buffer.duration - 0.05), rawBufferOffset);
+
+    const playableRemaining = isBeat
+      ? remainingSec
+      : Math.max(0.03, Math.min(remainingSec, buffer.duration - bufferOffset));
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.loop = clip.sourceType === 'beat';
+    src.loop = isBeat;
 
     const gain = ctx.createGain();
     const startAt = now + delaySec;
-    const endAt = startAt + remainingSec;
+    const endAt = startAt + playableRemaining;
 
-    // Smooth Fade-In / Fade-Out + minimum 20ms edge anti-click ramp
+    // Smooth Fade-In / Fade-Out + minimum 20ms anti-click edge ramp
     const fadeIn = Math.max(RAMP_SEC, Math.min(clip.fadeInSec || 0, clipDurationSec * 0.45));
     const fadeOut = Math.max(RAMP_SEC, Math.min(clip.fadeOutSec || 0, clipDurationSec * 0.45));
 
@@ -372,11 +450,26 @@ export function scheduleClipsOnContext(
     src.connect(gain);
     gain.connect(masterGain);
 
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
+
     try {
-      src.start(startAt, bufferOffset, remainingSec + RAMP_SEC);
+      src.start(startAt, bufferOffset, playableRemaining + RAMP_SEC);
       activeNodes.push(src);
+      activeGains.push(gain);
     } catch {
-      // Ignore out-of-range scheduling edge cases
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -405,6 +498,20 @@ export function scheduleClipsOnContext(
       }
     });
     setTimeout(() => {
+      activeNodes.forEach((src) => {
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      });
+      activeGains.forEach((g) => {
+        try {
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      });
       try {
         masterGain.disconnect();
       } catch {

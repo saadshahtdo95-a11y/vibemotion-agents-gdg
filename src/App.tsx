@@ -21,26 +21,22 @@ import {
   INITIAL_COLLABORATORS,
   INITIAL_DEMO_SCENES,
 } from './data/demoProject';
+import { PakistanSmePreset } from './data/smePresets';
 import {
-  buildMultiSceneFallback,
-  PakistanSmePreset,
-} from './data/smePresets';
-import {
-  cloneAudioBufferRef,
   decodeUploadedAudioFile,
   extractWaveformPeaks,
+  pruneUnusedAudioBuffers,
   ScheduledAudioSession,
   scheduleClipsOnContext,
   setAudioBuffer,
+  slicePeaksForWindow,
   STUDIO_BEATS,
   synthesizeStudioBeat,
 } from './engine/audioEngine';
 import {
-  applyFallbackEditToLayer,
   MOTION_SKILLS,
   MotionSkillItem,
 } from './engine/localFallbackGenerator';
-import { runDeterministicQaHeal } from './engine/qaSelfHealer';
 import {
   signInWithGoogle,
   signOutGoogle,
@@ -111,6 +107,12 @@ function sanitizeElements(raw: unknown): FreeformElement[] | undefined {
               y: Number.isFinite(Number(p.y)) ? Number(p.y) : 0,
             }))
         : undefined,
+      vertexLabels: Array.isArray(el.vertexLabels)
+        ? el.vertexLabels.map((lbl) => String(lbl))
+        : undefined,
+      parallelTicks: el.parallelTicks !== undefined ? Number(el.parallelTicks) : undefined,
+      tickMarks: el.tickMarks !== undefined ? Number(el.tickMarks) : undefined,
+      arcCount: el.arcCount !== undefined ? Number(el.arcCount) : undefined,
       width: el.width !== undefined ? Number(el.width) : undefined,
       height: el.height !== undefined ? Number(el.height) : undefined,
       radius: el.radius !== undefined ? Number(el.radius) : undefined,
@@ -320,8 +322,11 @@ export default function App() {
   const handleSelectLayerWithInspector = useCallback(
     (id: string | null) => {
       setSelectedLayerId(id);
-      if (id && autoOpenInspectorOnSelect && !isFocusMode) {
-        setIsInspectorOpen(true);
+      if (id) {
+        setLastSelectionKind('layer');
+        if (autoOpenInspectorOnSelect && !isFocusMode) {
+          setIsInspectorOpen(true);
+        }
       }
     },
     [autoOpenInspectorOnSelect, isFocusMode]
@@ -332,14 +337,16 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isLooping, setIsLooping] = useState<boolean>(true);
   const [cropMode, setCropMode] = useState<boolean>(false);
+  const [lastSelectionKind, setLastSelectionKind] = useState<'layer' | 'audio'>('layer');
 
-  // Unlimited Multi-Track Audio Engine state
+  // Unlimited Multi-Track Global Audio Engine state
   const [audioTracks, setAudioTracks] = useState<AudioTrack[]>([
     { id: 'track-1', name: 'Audio Track 1', muted: false, solo: false, volume: 1.0 },
   ]);
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<string>('track-1');
   const [audioClips, setAudioClips] = useState<AudioClip[]>([]);
   const [selectedAudioClipId, setSelectedAudioClipId] = useState<string | null>(null);
+  const [songPickerClipId, setSongPickerClipId] = useState<string | null>(null);
   const [isSynthesizingAudio, setIsSynthesizingAudio] = useState<boolean>(false);
   const [audioResyncToken, setAudioResyncToken] = useState<number>(0);
 
@@ -361,11 +368,13 @@ export default function App() {
   const [showCaptions, setShowCaptions] = useState<boolean>(true);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [lastGenerationNote, setLastGenerationNote] = useState<string | null>(null);
-  const [offlineWarning, setOfflineWarning] = useState<string | null>(null);
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [agentTrace, setAgentTrace] = useState<AgentStepTrace[]>(INITIAL_AGENT_TRACE);
   const [platformDefaultBackend, setPlatformDefaultBackend] =
     useState<RuntimeBackendLabel>('AI Studio Gemini');
   const [liveRuntimeBackend, setLiveRuntimeBackend] = useState<RuntimeBackendLabel | null>(null);
+  const [liveModelName, setLiveModelName] = useState<string>('gemini-4-hydrogen');
 
   // Firebase Auth & Cloud Project Persistence state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -408,14 +417,18 @@ export default function App() {
     let cancelled = false;
     fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { runtimeBackend?: RuntimeBackendLabel } | null) => {
-        if (
-          !cancelled &&
-          data?.runtimeBackend &&
-          (data.runtimeBackend === 'Vertex AI Cloud Run' ||
-            data.runtimeBackend === 'AI Studio Gemini')
-        ) {
-          setPlatformDefaultBackend(data.runtimeBackend);
+      .then((data: { runtimeBackend?: RuntimeBackendLabel; defaultModel?: string } | null) => {
+        if (!cancelled && data) {
+          if (
+            data.runtimeBackend &&
+            (data.runtimeBackend === 'Vertex AI Cloud Run' ||
+              data.runtimeBackend === 'AI Studio Gemini')
+          ) {
+            setPlatformDefaultBackend(data.runtimeBackend);
+          }
+          if (data.defaultModel) {
+            setLiveModelName(data.defaultModel);
+          }
         }
       })
       .catch(() => {
@@ -571,7 +584,11 @@ export default function App() {
   const framesBeforeActive = scenes
     .slice(0, activeSceneIndex)
     .reduce((sum, s) => sum + s.durationInFrames, 0);
-  const totalProjectFrames = scenes.reduce((sum, s) => sum + s.durationInFrames, 0);
+  const totalProjectFrames = Math.max(
+    1,
+    scenes.reduce((sum, s) => sum + s.durationInFrames, 0)
+  );
+  const totalProjectDurationSeconds = totalProjectFrames / 30;
 
   // Deterministic 30 FPS requestAnimationFrame loop (uses refs so layer edits never churn the loop)
   const frameRef = useRef<number>(currentFrame);
@@ -637,8 +654,8 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, isLooping]);
 
-  // Live Web Audio Playback Synchronization on Continuous Global Video Clock
-  // NEVER depends on framesBeforeActive so Scene 1 -> Scene 2 -> Scene 3 transitions have ZERO audio bumps!
+  // Live Web Audio Playback Synchronization strictly against continuous Global Video Clock (globalTimeSeconds).
+  // Completely decoupled from activeSceneIndex so Scene 1 -> 2 -> 3 -> 4 -> 5 transitions NEVER drop or reload audio!
   const liveAudioCtxRef = useRef<AudioContext | null>(null);
   const liveAudioSessionRef = useRef<ScheduledAudioSession | null>(null);
 
@@ -652,7 +669,7 @@ export default function App() {
   useEffect(() => {
     stopLiveAudio();
 
-    if (!isPlaying || audioClips.length === 0 || isExportModalOpen) {
+    if (!isPlaying || audioClips.length === 0 || isExportModalOpen || Boolean(songPickerClipId)) {
       return;
     }
 
@@ -669,7 +686,7 @@ export default function App() {
     const currentFramesBefore = scenesRef.current
       .slice(0, activeSceneIndexRef.current)
       .reduce((sum, s) => sum + s.durationInFrames, 0);
-    const startGlobalFrame = currentFramesBefore + frameRef.current;
+    const globalTimeSeconds = (currentFramesBefore + frameRef.current) / 30;
 
     let cancelled = false;
     const launch = async () => {
@@ -682,8 +699,7 @@ export default function App() {
           ctx,
           ctx.destination,
           audioClips,
-          startGlobalFrame,
-          30,
+          globalTimeSeconds,
           audioTracks
         );
       } catch {
@@ -702,6 +718,7 @@ export default function App() {
     audioTracks,
     audioResyncToken,
     isExportModalOpen,
+    songPickerClipId,
     stopLiveAudio,
   ]);
 
@@ -712,7 +729,7 @@ export default function App() {
     };
   }, [stopLiveAudio]);
 
-  // Multi-Track Audio Stack Handlers
+  // Multi-Track Audio Stack Handlers + Memory Hygiene
   const handleAddAudioTrack = useCallback(() => {
     setAudioTracks((prev) => {
       const nextNum = prev.length + 1;
@@ -740,7 +757,19 @@ export default function App() {
 
   const handleDeleteAudioTrack = useCallback(
     (trackId: string) => {
-      setAudioClips((prev) => prev.filter((c) => c.trackId !== trackId));
+      stopLiveAudio();
+      setAudioClips((prev) => {
+        const remaining = prev.filter((c) => c.trackId !== trackId);
+        // Explicitly release decoded AudioBuffer memory for removed track clips
+        pruneUnusedAudioBuffers(new Set(remaining.map((c) => c.sourceBufferId)));
+        if (selectedAudioClipId && !remaining.some((c) => c.id === selectedAudioClipId)) {
+          setSelectedAudioClipId(null);
+        }
+        if (songPickerClipId && !remaining.some((c) => c.id === songPickerClipId)) {
+          setSongPickerClipId(null);
+        }
+        return remaining;
+      });
       setAudioTracks((prev) => {
         if (prev.length <= 1) {
           return [{ id: 'track-1', name: 'Audio Track 1', muted: false, solo: false, volume: 1.0 }];
@@ -753,7 +782,7 @@ export default function App() {
       });
       setAudioResyncToken((t) => t + 1);
     },
-    [selectedAudioTrackId]
+    [selectedAudioClipId, selectedAudioTrackId, songPickerClipId, stopLiveAudio]
   );
 
   // Choose an empty track or auto-create a fresh lane so new audio NEVER stacks/overwrites existing clips
@@ -788,30 +817,47 @@ export default function App() {
       setIsSynthesizingAudio(true);
       const buffer = await decodeUploadedAudioFile(file);
       const id = `audio-${Math.random().toString(36).slice(2, 8)}`;
-      setAudioBuffer(id, buffer);
+      const bufferId = `buf-${id}`;
+      setAudioBuffer(bufferId, buffer);
       const targetTrackId = allocateTrackForNewClip();
-      const nativeFrames = Math.max(30, Math.round(buffer.duration * 30));
-      const clipEnd = Math.min(
-        Math.max(totalProjectFrames, framesBeforeActive + activeScene.durationInFrames),
-        framesBeforeActive + nativeFrames
+
+      const sourceTotalDuration = Math.max(0.5, +buffer.duration.toFixed(2));
+      const initialClipDuration = Math.min(
+        sourceTotalDuration,
+        Math.max(1, +totalProjectDurationSeconds.toFixed(2))
       );
+      const fullSourcePeaks = extractWaveformPeaks(buffer, 240);
+      const peaks = slicePeaksForWindow(
+        fullSourcePeaks,
+        0,
+        initialClipDuration,
+        sourceTotalDuration,
+        'upload',
+        96
+      );
+
       const newClip: AudioClip = {
         id,
         trackId: targetTrackId,
+        sourceBufferId: bufferId,
         name: file.name.replace(/\.[^.]+$/, ''),
         sourceType: 'upload',
-        startFrame: framesBeforeActive,
-        endFrame: Math.max(framesBeforeActive + 30, clipEnd),
-        trimOffsetFrames: 0,
-        totalDurationFrames: nativeFrames,
+        timelineStart: 0,
+        sourceOffset: 0,
+        clipDuration: initialClipDuration,
+        sourceTotalDuration,
         volume: 0.9,
         fadeInSec: 0.3,
         fadeOutSec: 0.6,
         muted: false,
-        peaks: extractWaveformPeaks(buffer, 120),
+        fullSourcePeaks,
+        peaks,
       };
       setAudioClips((prev) => [...prev, newClip]);
       setSelectedAudioClipId(id);
+      setLastSelectionKind('audio');
+      // CapCut workflow: immediately open the Full-Song Section Picker drawer on upload!
+      setSongPickerClipId(id);
       setAudioResyncToken((t) => t + 1);
     } catch {
       setLastGenerationNote('Could not decode audio file. Try .mp3, .wav, or .ogg.');
@@ -826,27 +872,43 @@ export default function App() {
       const beatMeta = STUDIO_BEATS.find((b) => b.id === preset);
       const buffer = await synthesizeStudioBeat(preset, 16);
       const id = `beat-${Math.random().toString(36).slice(2, 8)}`;
-      setAudioBuffer(id, buffer);
+      const bufferId = `buf-${id}`;
+      setAudioBuffer(bufferId, buffer);
       const targetTrackId = allocateTrackForNewClip();
-      const totalSpan = Math.max(totalProjectFrames, 150);
+
+      const sourceTotalDuration = Math.max(1, +buffer.duration.toFixed(2));
+      const clipDuration = Math.max(5, +totalProjectDurationSeconds.toFixed(2));
+      const fullSourcePeaks = extractWaveformPeaks(buffer, 240);
+      const peaks = slicePeaksForWindow(
+        fullSourcePeaks,
+        0,
+        clipDuration,
+        sourceTotalDuration,
+        'beat',
+        96
+      );
+
       const newClip: AudioClip = {
         id,
         trackId: targetTrackId,
+        sourceBufferId: bufferId,
         name: beatMeta?.label || 'Studio Beat',
         sourceType: 'beat',
         beatPreset: preset,
-        startFrame: 0,
-        endFrame: totalSpan,
-        trimOffsetFrames: 0,
-        totalDurationFrames: Math.round(buffer.duration * 30),
+        timelineStart: 0,
+        sourceOffset: 0,
+        clipDuration,
+        sourceTotalDuration,
         volume: 0.8,
         fadeInSec: 0.4,
         fadeOutSec: 0.8,
         muted: false,
-        peaks: extractWaveformPeaks(buffer, 120),
+        fullSourcePeaks,
+        peaks,
       };
       setAudioClips((prev) => [...prev, newClip]);
       setSelectedAudioClipId(id);
+      setLastSelectionKind('audio');
       setAudioResyncToken((t) => t + 1);
       setIsPlaying(true);
     } finally {
@@ -865,55 +927,82 @@ export default function App() {
   );
 
   const handleSplitAudioClip = useCallback(
-    (clipId: string, explicitGlobalFrame?: number) => {
+    (clipId: string, explicitGlobalSeconds?: number) => {
       const target = audioClips.find((c) => c.id === clipId);
-      if (!target || target.endFrame - target.startFrame < 30) return;
+      if (!target || target.clipDuration < 1.0) return;
 
-      let cut =
-        explicitGlobalFrame !== undefined
-          ? Math.round(explicitGlobalFrame)
-          : framesBeforeActive + frameRef.current;
-      if (cut <= target.startFrame + 12 || cut >= target.endFrame - 12) {
-        cut = Math.round((target.startFrame + target.endFrame) / 2);
+      const currentGlobalSec = (framesBeforeActive + frameRef.current) / 30;
+      let cutSec =
+        explicitGlobalSeconds !== undefined ? explicitGlobalSeconds : currentGlobalSec;
+      const clipEndSec = target.timelineStart + target.clipDuration;
+      if (cutSec <= target.timelineStart + 0.4 || cutSec >= clipEndSec - 0.4) {
+        cutSec = target.timelineStart + target.clipDuration / 2;
       }
-      const splitRatio =
-        (cut - target.startFrame) / Math.max(1, target.endFrame - target.startFrame);
-      const peakIdx = Math.max(
-        2,
-        Math.min(target.peaks.length - 2, Math.round(splitRatio * target.peaks.length))
-      );
 
+      const firstDur = +(cutSec - target.timelineStart).toFixed(2);
+      const secondDur = +(target.clipDuration - firstDur).toFixed(2);
+      if (firstDur < 0.3 || secondDur < 0.3) return;
+
+      // Non-destructive seamless split: second half's sourceOffset advances by exact firstDur
+      const secondSourceOffset = +(target.sourceOffset + firstDur).toFixed(2);
       const secondId = `audio-${Math.random().toString(36).slice(2, 8)}`;
-      cloneAudioBufferRef(target.id, secondId);
 
       const firstHalf: AudioClip = {
         ...target,
-        endFrame: cut,
-        peaks: target.peaks.slice(0, peakIdx),
+        clipDuration: firstDur,
+        fadeOutSec: Math.min(target.fadeOutSec, +(firstDur * 0.4).toFixed(1)),
+        peaks: slicePeaksForWindow(
+          target.fullSourcePeaks,
+          target.sourceOffset,
+          firstDur,
+          target.sourceTotalDuration,
+          target.sourceType,
+          96
+        ),
       };
+
       const secondHalf: AudioClip = {
         ...target,
         id: secondId,
         name: target.name.endsWith('(Cut)') ? target.name : `${target.name} (Cut)`,
-        startFrame: cut,
-        trimOffsetFrames: target.trimOffsetFrames + (cut - target.startFrame),
-        peaks: target.peaks.slice(peakIdx),
+        timelineStart: +cutSec.toFixed(2),
+        sourceOffset: secondSourceOffset,
+        clipDuration: secondDur,
+        fadeInSec: Math.min(target.fadeInSec, +(secondDur * 0.4).toFixed(1)),
+        peaks: slicePeaksForWindow(
+          target.fullSourcePeaks,
+          secondSourceOffset,
+          secondDur,
+          target.sourceTotalDuration,
+          target.sourceType,
+          96
+        ),
       };
 
       setAudioClips((prev) =>
         prev.flatMap((c) => (c.id === clipId ? [firstHalf, secondHalf] : [c]))
       );
       setSelectedAudioClipId(secondId);
+      setLastSelectionKind('audio');
       setAudioResyncToken((t) => t + 1);
     },
     [audioClips, framesBeforeActive]
   );
 
-  const handleDeleteAudioClip = useCallback((clipId: string) => {
-    setAudioClips((prev) => prev.filter((c) => c.id !== clipId));
-    setSelectedAudioClipId((curr) => (curr === clipId ? null : curr));
-    setAudioResyncToken((t) => t + 1);
-  }, []);
+  const handleDeleteAudioClip = useCallback(
+    (clipId: string) => {
+      stopLiveAudio();
+      setAudioClips((prev) => {
+        const remaining = prev.filter((c) => c.id !== clipId);
+        pruneUnusedAudioBuffers(new Set(remaining.map((c) => c.sourceBufferId)));
+        return remaining;
+      });
+      setSelectedAudioClipId((curr) => (curr === clipId ? null : curr));
+      setSongPickerClipId((curr) => (curr === clipId ? null : curr));
+      setAudioResyncToken((t) => t + 1);
+    },
+    [stopLiveAudio]
+  );
 
   const handleStepFrame = useCallback(
     (delta: number) => {
@@ -1274,7 +1363,11 @@ export default function App() {
         else handleDuplicateLayer();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && key === 's') {
         e.preventDefault();
-        handleSplitLayer();
+        if (lastSelectionKind === 'audio' && selectedAudioClipId) {
+          handleSplitAudioClip(selectedAudioClipId);
+        } else {
+          handleSplitLayer();
+        }
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && key === 'c') {
         e.preventDefault();
         setCropMode((prev) => !prev);
@@ -1286,7 +1379,11 @@ export default function App() {
         handleTrimLayerOut();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLayerId) {
         e.preventDefault();
-        handleDeleteLayer(selectedLayerId);
+        if (lastSelectionKind === 'audio' && selectedAudioClipId) {
+          handleDeleteAudioClip(selectedAudioClipId);
+        } else {
+          handleDeleteLayer(selectedLayerId);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1297,15 +1394,21 @@ export default function App() {
     handleUndo,
     handleRedo,
     handleSplitLayer,
+    handleSplitAudioClip,
     handleDuplicateLayer,
     handleTrimLayerIn,
     handleTrimLayerOut,
     handleDeleteLayer,
+    handleDeleteAudioClip,
     selectedLayerId,
+    selectedAudioClipId,
+    lastSelectionKind,
   ]);
 
   const handleSelectScene = (index: number) => {
     const clamped = Math.max(0, Math.min(scenes.length - 1, index));
+    activeSceneIndexRef.current = clamped;
+    frameRef.current = 0;
     setActiveSceneIndex(clamped);
     setCurrentFrame(0);
     setSelectedLayerId(scenes[clamped]?.layers[0]?.id || null);
@@ -1319,8 +1422,11 @@ export default function App() {
       for (let i = 0; i < scenes.length; i++) {
         const dur = scenes[i].durationInFrames;
         if (targetGlobalFrame < acc + dur || i === scenes.length - 1) {
+          const localF = Math.max(0, Math.min(dur - 1, targetGlobalFrame - acc));
+          activeSceneIndexRef.current = i;
+          frameRef.current = localF;
           setActiveSceneIndex(i);
-          setCurrentFrame(Math.max(0, Math.min(dur - 1, targetGlobalFrame - acc)));
+          setCurrentFrame(localF);
           setAudioResyncToken((t) => t + 1);
           return;
         }
@@ -1512,10 +1618,11 @@ export default function App() {
     );
   };
 
-  const handleSubmitPrompt = async (prompt: string) => {
+  const handleSubmitPrompt = async (prompt: string): Promise<boolean> => {
     setIsGenerating(true);
     setLastGenerationNote(null);
-    setOfflineWarning(null);
+    setGenerationError(null);
+    setLastFailedPrompt(null);
     setAgentTrace([
       {
         agentId: 'director',
@@ -1543,20 +1650,23 @@ export default function App() {
       },
     ]);
 
+    // Strictly honor the active provider selected in API Settings:
+    // Platform Gemini never checks or sends a client-side custom API key.
+    const effectiveProvider = engineSettings.provider;
     let customApiKey = '';
     let modelId = '';
     let customBaseUrl = '';
 
     if (engineSettings.provider === 'byok-gemini') {
-      customApiKey = engineSettings.geminiApiKey;
+      customApiKey = engineSettings.geminiApiKey.trim();
     } else if (engineSettings.provider === 'anthropic') {
-      customApiKey = engineSettings.anthropicApiKey;
+      customApiKey = engineSettings.anthropicApiKey.trim();
       modelId = engineSettings.anthropicModel;
     } else if (engineSettings.provider === 'openai') {
-      customApiKey = engineSettings.openaiApiKey;
+      customApiKey = engineSettings.openaiApiKey.trim();
       modelId = engineSettings.openaiModel;
     } else if (engineSettings.provider === 'openrouter-custom') {
-      customApiKey = engineSettings.customApiKey;
+      customApiKey = engineSettings.customApiKey.trim();
       modelId = engineSettings.customModelId;
       customBaseUrl = engineSettings.customBaseUrl;
     }
@@ -1572,7 +1682,7 @@ export default function App() {
           brandKit,
           languageMode,
           aspectRatio,
-          provider: engineSettings.provider,
+          provider: effectiveProvider,
           customApiKey,
           modelId,
           customBaseUrl,
@@ -1620,6 +1730,9 @@ export default function App() {
             if (parsed.runtimeBackend) {
               setLiveRuntimeBackend(parsed.runtimeBackend as RuntimeBackendLabel);
             }
+            if (typeof parsed.activeModel === 'string' && parsed.activeModel.trim()) {
+              setLiveModelName(parsed.activeModel.trim());
+            }
             if (evName === 'agent_update' && Array.isArray(parsed.trace)) {
               setAgentTrace(parsed.trace as AgentStepTrace[]);
             } else if (evName === 'complete') {
@@ -1656,6 +1769,7 @@ export default function App() {
         );
         cleanLayer.id = selectedLayer.id;
         handleUpdateLayer(selectedLayer.id, () => cleanLayer);
+        frameRef.current = cleanLayer.startFrame;
         setCurrentFrame(cleanLayer.startFrame);
         setIsPlaying(true);
         setLastGenerationNote(
@@ -1669,10 +1783,16 @@ export default function App() {
           return cleaned;
         });
 
-        setScenes((prev) => [...prev, ...cleanScenes]);
+        const nextAllScenes = [...scenes, ...cleanScenes];
+        scenesRef.current = nextAllScenes;
+        activeSceneIndexRef.current = startNumber;
+        frameRef.current = 0;
+
+        setScenes(nextAllScenes);
         setActiveSceneIndex(startNumber);
         setSelectedLayerId(cleanScenes[0]?.layers[0]?.id || null);
         setCurrentFrame(0);
+        setAudioResyncToken((t) => t + 1);
         setIsPlaying(true);
         if (completedPayload.projectTitle && projectTitle === 'Q4 Product Launch Reel') {
           setProjectTitle(completedPayload.projectTitle.slice(0, 80));
@@ -1685,65 +1805,27 @@ export default function App() {
       } else {
         throw new Error('No scenes returned from 3-Agent pipeline.');
       }
+      return true;
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Agent request failed';
-      pushHistorySnapshot(scenes);
-      setOfflineWarning(
-        `Live AI APIs were unreachable (${errMsg.slice(0, 140)}). Compiled an offline procedural composition instead—check AI Engine settings or retry.`
-      );
-
-      if (promptMode === 'edit-layer' && selectedLayer) {
-        const fallbackLayer = applyFallbackEditToLayer(selectedLayer, prompt);
-        handleUpdateLayer(selectedLayer.id, () => fallbackLayer);
-        setCurrentFrame(fallbackLayer.startFrame);
-        setIsPlaying(true);
-        setLastGenerationNote(`Offline fallback edit applied (${errMsg})`);
-      } else {
-        const rawFallback = buildMultiSceneFallback(prompt, languageMode);
-        const healedFallback = runDeterministicQaHeal(rawFallback, languageMode, aspectRatio);
-        const startNumber = scenes.length;
-        const numbered = healedFallback.scenes.map((sc, i) => ({
-          ...sc,
-          title: `${String(startNumber + i + 1).padStart(2, '0')} · ${sc.title}`,
-        }));
-
-        setAgentTrace([
-          {
-            agentId: 'director',
-            name: 'Agent 1 · Creative Director',
-            role: 'Storyboard, Pacing & Kinetic Script',
-            status: 'error',
-            durationMs: 240,
-            summary: `Network AI unavailable — switched to offline fallback (${numbered.length} scenes)`,
-            decisions: [`API notice: ${errMsg.slice(0, 110)}`],
-          },
-          {
-            agentId: 'architect',
-            name: 'Agent 2 · Procedural Motion Architect',
-            role: 'Vector Synthesis, Charts & 0–250% Keyframes',
-            status: 'completed',
-            durationMs: 180,
-            summary: `Synthesized ${numbered.length} offline procedural scenes`,
-            decisions: ['Built procedural vector primitives with keyframed curves'],
-          },
-          {
-            agentId: 'qa',
-            name: 'Agent 3 · Self-Healing QA & Accessibility',
-            role: 'WCAG AA Contrast, Overflow, Chart Math & Captions',
-            status: 'healed',
-            durationMs: 90,
-            summary: 'Verified WCAG AA contrast, RTL Urdu & synchronized bottom captions',
-            decisions: healedFallback.auditLog.slice(0, 3),
-          },
-        ]);
-
-        setScenes((prev) => [...prev, ...numbered]);
-        setActiveSceneIndex(startNumber);
-        setSelectedLayerId(numbered[0]?.layers[0]?.id || null);
-        setCurrentFrame(0);
-        setIsPlaying(true);
-        setLastGenerationNote(`Offline fallback compiled ${numbered.length} scenes`);
-      }
+      // NO SILENT OFFLINE SLOP: Show exact provider error + Retry button and leave timeline clean!
+      const errMsg = err instanceof Error ? err.message : 'AI provider request failed';
+      setGenerationError(errMsg);
+      setLastFailedPrompt(prompt);
+      setAgentTrace((prev) => {
+        const hasError = prev.some((s) => s.status === 'error');
+        if (hasError) return prev;
+        return prev.map((step, idx) =>
+          idx === 0 || step.status === 'running'
+            ? {
+                ...step,
+                status: 'error',
+                summary: errMsg,
+                decisions: ['No placeholder scenes inserted — check API key/quota or click Retry.'],
+              }
+            : step
+        );
+      });
+      return false;
     } finally {
       setIsGenerating(false);
     }
@@ -1796,8 +1878,12 @@ export default function App() {
           onSubmitPrompt={handleSubmitPrompt}
           isGenerating={isGenerating}
           lastGenerationNote={lastGenerationNote}
-          offlineWarning={offlineWarning}
-          onDismissOfflineWarning={() => setOfflineWarning(null)}
+          generationError={generationError}
+          onDismissGenerationError={() => setGenerationError(null)}
+          onRetryLastPrompt={
+            lastFailedPrompt ? () => void handleSubmitPrompt(lastFailedPrompt) : undefined
+          }
+          onOpenEngineModal={() => setIsEngineModalOpen(true)}
           agentTrace={agentTrace}
           engineSettings={engineSettings}
           runtimeBackend={
@@ -1806,6 +1892,15 @@ export default function App() {
               : liveRuntimeBackend && liveRuntimeBackend !== 'Custom BYOK'
               ? liveRuntimeBackend
               : platformDefaultBackend
+          }
+          activeModel={
+            engineSettings.provider === 'anthropic'
+              ? engineSettings.anthropicModel
+              : engineSettings.provider === 'openai'
+              ? engineSettings.openaiModel
+              : engineSettings.provider === 'openrouter-custom'
+              ? engineSettings.customModelId
+              : liveModelName
           }
           onRuntimeBackendChange={setLiveRuntimeBackend}
         />
@@ -1856,6 +1951,7 @@ export default function App() {
         currentFrame={currentFrame}
         onScrubFrame={(f) => {
           setIsPlaying(false);
+          frameRef.current = f;
           setCurrentFrame(f);
           setAudioResyncToken((t) => t + 1);
         }}
@@ -1865,6 +1961,7 @@ export default function App() {
         onTogglePlay={() => setIsPlaying((p) => !p)}
         onStop={() => {
           setIsPlaying(false);
+          frameRef.current = 0;
           setCurrentFrame(0);
           setAudioResyncToken((t) => t + 1);
         }}
@@ -1895,12 +1992,17 @@ export default function App() {
         onDeleteAudioTrack={handleDeleteAudioTrack}
         audioClips={audioClips}
         selectedAudioClipId={selectedAudioClipId}
-        onSelectAudioClip={setSelectedAudioClipId}
+        onSelectAudioClip={(id) => {
+          setSelectedAudioClipId(id);
+          if (id) setLastSelectionKind('audio');
+        }}
         onUploadMusic={handleUploadMusic}
         onAddStudioBeat={handleAddStudioBeat}
         onUpdateAudioClip={handleUpdateAudioClip}
         onSplitAudioClip={handleSplitAudioClip}
         onDeleteAudioClip={handleDeleteAudioClip}
+        songPickerClipId={songPickerClipId}
+        onOpenSongSectionPicker={setSongPickerClipId}
         isSynthesizingAudio={isSynthesizingAudio}
       />
 
@@ -1909,7 +2011,10 @@ export default function App() {
         isOpen={isEngineModalOpen}
         onClose={() => setIsEngineModalOpen(false)}
         settings={engineSettings}
-        onUpdateSettings={setEngineSettings}
+        onUpdateSettings={(next) => {
+          setEngineSettings(next);
+          setGenerationError(null);
+        }}
       />
 
       <TeamMultiplayerModal

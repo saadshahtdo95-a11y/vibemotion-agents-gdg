@@ -140,11 +140,18 @@ export const EngineRouterModal: React.FC<EngineModalProps> = ({
                       )}
                       <span className="text-xs font-semibold text-white">{card.title}</span>
                     </div>
-                    {card.badge && (
-                      <span className="text-[10px] font-mono text-[#10B981] whitespace-nowrap">
-                        {card.badge}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isSelected && (
+                        <span className="text-[10px] font-mono text-[#10B981] whitespace-nowrap">
+                          Active
+                        </span>
+                      )}
+                      {card.badge && !isSelected && (
+                        <span className="text-[10px] font-mono text-slate-500 whitespace-nowrap">
+                          {card.badge}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-400 mt-1 pl-5">{card.subtitle}</p>
                 </button>
@@ -155,18 +162,32 @@ export const EngineRouterModal: React.FC<EngineModalProps> = ({
           {/* Provider-Specific Configuration Form */}
           {settings.provider === 'byok-gemini' && (
             <div className="p-4 rounded-lg bg-[#090A0F] border border-[#1E2230] space-y-2">
-              <label className="block text-[11px] font-medium text-slate-300">
-                Custom Google Gemini API Key
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-[11px] font-medium text-slate-300">
+                  Custom Google Gemini API Key
+                </label>
+                {settings.geminiApiKey.trim() && (
+                  <span className="text-[10px] font-mono text-[#10B981]">
+                    Key Configured
+                  </span>
+                )}
+              </div>
               <input
                 type="password"
                 value={settings.geminiApiKey}
                 onChange={(e) =>
-                  onUpdateSettings({ ...settings, geminiApiKey: e.target.value })
+                  onUpdateSettings({
+                    ...settings,
+                    provider: 'byok-gemini',
+                    geminiApiKey: e.target.value,
+                  })
                 }
                 placeholder="AIzaSy..."
                 className="w-full bg-[#12141D] border border-[#1E2230] focus:border-[#6366F1] rounded-md px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none"
               />
+              <p className="text-[10px] text-slate-500">
+                Used only when Google Gemini API (Custom Key) is selected above. Switch back to Built-in Google AI Studio Gemini anytime to use Platform Gemini without a custom key.
+              </p>
             </div>
           )}
 
@@ -649,7 +670,7 @@ export const ExportVideoModal: React.FC<ExportModalProps> = ({
           await audioCtx.resume();
         }
         const dest = audioCtx.createMediaStreamDestination();
-        audioSession = scheduleClipsOnContext(audioCtx, dest, audioClips, 0, 30, audioTracks);
+        audioSession = scheduleClipsOnContext(audioCtx, dest, audioClips, 0, audioTracks);
         const exportedAudioTracks = dest.stream.getAudioTracks();
         if (exportedAudioTracks.length > 0) {
           tracks.push(...exportedAudioTracks);

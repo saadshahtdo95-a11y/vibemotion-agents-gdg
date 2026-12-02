@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
+  AudioWaveform,
   Copy,
   CopyPlus,
   Crop,
@@ -30,9 +31,14 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { STUDIO_BEATS } from '../engine/audioEngine';
+import {
+  formatAudioClock,
+  slicePeaksForWindow,
+  STUDIO_BEATS,
+} from '../engine/audioEngine';
 import { formatTimecode } from '../engine/interpolation';
 import { AudioClip, AudioTrack, MotionScene, StudioBeatPreset } from '../types/motion';
+import { SongSectionDrawer } from './SongSectionDrawer';
 
 const SCENE_ACCENTS = ['#6366F1', '#10B981', '#F59E0B', '#38BDF8', '#EC4899', '#A855F7'];
 
@@ -84,8 +90,10 @@ interface MultiSceneTimelineProps {
   onUploadMusic: (file: File) => void;
   onAddStudioBeat: (preset: StudioBeatPreset) => void;
   onUpdateAudioClip: (clipId: string, patch: Partial<AudioClip>) => void;
-  onSplitAudioClip: (clipId: string, explicitGlobalFrame?: number) => void;
+  onSplitAudioClip: (clipId: string, explicitGlobalSeconds?: number) => void;
   onDeleteAudioClip: (clipId: string) => void;
+  songPickerClipId: string | null;
+  onOpenSongSectionPicker: (clipId: string | null) => void;
   isSynthesizingAudio: boolean;
 }
 
@@ -138,6 +146,8 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
   onUpdateAudioClip,
   onSplitAudioClip,
   onDeleteAudioClip,
+  songPickerClipId,
+  onOpenSongSectionPicker,
   isSynthesizingAudio,
 }) => {
   const activeScene = scenes[activeSceneIndex] || scenes[0];
@@ -197,9 +207,12 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
     mode: 'move' | 'trim-start' | 'trim-end' | 'fade-in' | 'fade-out';
     clipId: string;
     startClientX: number;
-    origStart: number;
-    origEnd: number;
-    origTrimOffset: number;
+    origTimelineStart: number;
+    origSourceOffset: number;
+    origClipDuration: number;
+    sourceTotalDuration: number;
+    sourceType: 'upload' | 'beat';
+    fullSourcePeaks: number[];
     origFadeIn: number;
     origFadeOut: number;
   } | null>(null);
@@ -218,10 +231,12 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
     1,
     scenes.reduce((sum, s) => sum + s.durationInFrames, 0)
   );
+  const totalProjectDurationSeconds = totalProjectFrames / 30;
   const framesBeforeActive = scenes
     .slice(0, activeSceneIndex)
     .reduce((sum, s) => sum + s.durationInFrames, 0);
   const globalFrame = framesBeforeActive + currentFrame;
+  const globalTimeSeconds = globalFrame / 30;
 
   const clientXToSceneFrame = (clientX: number) => {
     const el = videoTrackRef.current;
@@ -231,12 +246,16 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
     return Math.round(ratio * activeScene.durationInFrames);
   };
 
-  const clientXToGlobalFrame = (clientX: number) => {
+  const clientXToGlobalSeconds = (clientX: number) => {
     const el = audioGridRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    return Math.round(ratio * totalProjectFrames);
+    return ratio * totalProjectDurationSeconds;
+  };
+
+  const clientXToGlobalFrame = (clientX: number) => {
+    return Math.round(clientXToGlobalSeconds(clientX) * 30);
   };
 
   const snapToGrid = (rawFrame: number) => {
@@ -363,34 +382,80 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const deltaPx = e.clientX - audioDragRef.current.startClientX;
-    const deltaFrames = Math.round(
-      (deltaPx / Math.max(1, rect.width)) * totalProjectFrames
-    );
-    const { mode, clipId, origStart, origEnd, origTrimOffset, origFadeIn, origFadeOut } =
-      audioDragRef.current;
-    const span = origEnd - origStart;
-    const clipDurSec = span / 30;
+    const deltaSec =
+      (deltaPx / Math.max(1, rect.width)) * totalProjectDurationSeconds;
+    const {
+      mode,
+      clipId,
+      origTimelineStart,
+      origSourceOffset,
+      origClipDuration,
+      sourceTotalDuration,
+      sourceType,
+      fullSourcePeaks,
+      origFadeIn,
+      origFadeOut,
+    } = audioDragRef.current;
 
     if (mode === 'move') {
-      const nextStart = Math.max(0, Math.min(Math.max(totalProjectFrames, origEnd) - 10, origStart + deltaFrames));
-      onUpdateAudioClip(clipId, { startFrame: nextStart, endFrame: nextStart + span });
+      const maxStart = Math.max(0, totalProjectDurationSeconds - 0.5);
+      const nextStart = Math.max(0, Math.min(maxStart, +(origTimelineStart + deltaSec).toFixed(2)));
+      onUpdateAudioClip(clipId, { timelineStart: nextStart });
     } else if (mode === 'trim-start') {
-      const nextStart = Math.max(0, Math.min(origEnd - 15, origStart + deltaFrames));
-      const shift = nextStart - origStart;
+      // Non-destructive Left Trim: shifts BOTH timelineStart AND sourceOffset while keeping end pinned.
+      // Dragging left back out restores earlier audio down to sourceOffset = 0 or timelineStart = 0!
+      const minDelta = Math.max(-origTimelineStart, -origSourceOffset);
+      const maxDelta = origClipDuration - 0.5;
+      const clampedDelta = Math.max(minDelta, Math.min(maxDelta, deltaSec));
+      const nextTimelineStart = +(origTimelineStart + clampedDelta).toFixed(2);
+      const nextSourceOffset = +(origSourceOffset + clampedDelta).toFixed(2);
+      const nextClipDuration = Math.max(0.5, +(origClipDuration - clampedDelta).toFixed(2));
+      const nextPeaks = slicePeaksForWindow(
+        fullSourcePeaks,
+        nextSourceOffset,
+        nextClipDuration,
+        sourceTotalDuration,
+        sourceType,
+        96
+      );
       onUpdateAudioClip(clipId, {
-        startFrame: nextStart,
-        trimOffsetFrames: Math.max(0, origTrimOffset + shift),
+        timelineStart: nextTimelineStart,
+        sourceOffset: nextSourceOffset,
+        clipDuration: nextClipDuration,
+        peaks: nextPeaks,
       });
     } else if (mode === 'trim-end') {
-      const nextEnd = Math.max(origStart + 15, Math.min(totalProjectFrames * 1.5, origEnd + deltaFrames));
-      onUpdateAudioClip(clipId, { endFrame: Math.round(nextEnd) });
+      const maxDur =
+        sourceType === 'beat'
+          ? Math.max(totalProjectDurationSeconds * 1.5, 180)
+          : Math.max(0.5, sourceTotalDuration - origSourceOffset);
+      const nextClipDuration = Math.max(
+        0.5,
+        Math.min(maxDur, +(origClipDuration + deltaSec).toFixed(2))
+      );
+      const nextPeaks = slicePeaksForWindow(
+        fullSourcePeaks,
+        origSourceOffset,
+        nextClipDuration,
+        sourceTotalDuration,
+        sourceType,
+        96
+      );
+      onUpdateAudioClip(clipId, {
+        clipDuration: nextClipDuration,
+        peaks: nextPeaks,
+      });
     } else if (mode === 'fade-in') {
-      const deltaSec = deltaFrames / 30;
-      const nextFadeIn = Math.max(0, Math.min(Math.min(4, clipDurSec * 0.5), +(origFadeIn + deltaSec).toFixed(1)));
+      const nextFadeIn = Math.max(
+        0,
+        Math.min(Math.min(4, origClipDuration * 0.45), +(origFadeIn + deltaSec).toFixed(1))
+      );
       onUpdateAudioClip(clipId, { fadeInSec: nextFadeIn });
     } else if (mode === 'fade-out') {
-      const deltaSec = -deltaFrames / 30;
-      const nextFadeOut = Math.max(0, Math.min(Math.min(4, clipDurSec * 0.5), +(origFadeOut + deltaSec).toFixed(1)));
+      const nextFadeOut = Math.max(
+        0,
+        Math.min(Math.min(4, origClipDuration * 0.45), +(origFadeOut - deltaSec).toFixed(1))
+      );
       onUpdateAudioClip(clipId, { fadeOutSec: nextFadeOut });
     }
   };
@@ -415,28 +480,40 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
   const hasLayers = activeScene.layers.length > 0;
   const selectedAudioClip =
     audioClips.find((c) => c.id === selectedAudioClipId) || null;
+  const songPickerClip =
+    audioClips.find((c) => c.id === songPickerClipId) || null;
   const anyTrackSolo = audioTracks.some((t) => t.solo);
 
-  // Scene boundary markers for the Global Audio Multi-Track Stack
+  // Scene boundary markers for the Global Master Audio Timeline
   const sceneSegments = scenes.reduce<
-    Array<{ idx: number; id: string; startF: number; durF: number; color: string }>
+    Array<{ idx: number; id: string; startSec: number; durSec: number; color: string }>
   >((acc, sc, idx) => {
-    const startF = acc.length === 0 ? 0 : acc[acc.length - 1].startF + acc[acc.length - 1].durF;
+    const startSec =
+      acc.length === 0 ? 0 : acc[acc.length - 1].startSec + acc[acc.length - 1].durSec;
     acc.push({
       idx,
       id: sc.id,
-      startF,
-      durF: sc.durationInFrames,
+      startSec,
+      durSec: sc.durationInFrames / 30,
       color: SCENE_ACCENTS[idx % SCENE_ACCENTS.length],
     });
     return acc;
   }, []);
 
   return (
-    <section
-      onPointerUp={handlePointerUpAll}
-      className="h-[300px] bg-[#12141B] border-t border-[#1E212B] flex flex-col shrink-0 select-none"
-    >
+    <div className="flex flex-col shrink-0">
+      {/* CapCut-Style Full-Song Section Picker / Source Trimmer Drawer */}
+      <SongSectionDrawer
+        clip={songPickerClip}
+        totalProjectDurationSeconds={totalProjectDurationSeconds}
+        onUpdateClip={onUpdateAudioClip}
+        onClose={() => onOpenSongSectionPicker(null)}
+      />
+
+      <section
+        onPointerUp={handlePointerUpAll}
+        className="h-[305px] bg-[#12141B] border-t border-[#1E212B] flex flex-col shrink-0 select-none"
+      >
       {/* ROW 1: Dedicated Always-Visible Scene Navigator Strip */}
       <div className="h-9 px-3 border-b border-[#1E212B] bg-[#0F1117] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 min-w-0">
@@ -1259,7 +1336,16 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onSplitAudioClip(selectedAudioClip.id, globalFrame)}
+                    onClick={() => onOpenSongSectionPicker(selectedAudioClip.id)}
+                    title="Open Full-Song Waveform Bar to pick any section of this audio file"
+                    className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/50 text-emerald-300 font-medium flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <AudioWaveform className="w-3 h-3" />
+                    <span>Pick Song Section</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSplitAudioClip(selectedAudioClip.id, globalTimeSeconds)}
                     className="px-1.5 py-0.5 rounded bg-[#0B0C10] hover:bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Scissors className="w-2.5 h-2.5" />
@@ -1275,8 +1361,8 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   </button>
                 </>
               ) : (
-                <span className="text-slate-500 whitespace-nowrap">
-                  Continuous global clock · Drag clips across all scenes · Drag top corners to fade
+                <span className="text-slate-500 whitespace-nowrap font-mono text-[10px]">
+                  Global Master Clock: 0.0s–{totalProjectDurationSeconds.toFixed(1)}s ({scenes.length} Scenes) · Non-destructive trim &amp; song slicer
                 </span>
               )}
             </div>
@@ -1322,6 +1408,13 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             <div className="flex min-h-full">
               {/* Left Audio Track Headers Stack */}
               <div className="w-60 border-r border-[#1E212B] divide-y divide-[#1E212B] bg-[#12141B] shrink-0">
+                {/* Master Audio Clock Label Row aligned with Global Audio Ruler */}
+                <div className="h-5 px-2.5 bg-[#0F1117] flex items-center justify-between text-[9px] font-mono text-slate-500">
+                  <span>MASTER AUDIO CLOCK</span>
+                  <span className="text-emerald-400 tabular-nums">
+                    {totalProjectDurationSeconds.toFixed(1)}s
+                  </span>
+                </div>
                 {audioTracks.map((track) => {
                   const isTrackSelected = track.id === selectedAudioTrackId;
                   const isEffectivelyMuted = track.muted || (anyTrackSolo && !track.solo);
@@ -1426,7 +1519,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                 })}
               </div>
 
-              {/* Right Global Multi-Scene Audio Lanes (Zoomable) */}
+              {/* Right Global Multi-Scene Master Audio Lanes (0.0s to totalProjectDurationSeconds) */}
               <div className="flex-1 overflow-x-auto bg-[#0B0C10] min-w-0">
                 <div
                   ref={audioGridRef}
@@ -1440,23 +1533,56 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   }}
                   className="relative divide-y divide-[#1E212B] min-h-full"
                 >
-                  {/* Global Scene Boundary Background Guides */}
-                  <div className="absolute inset-0 pointer-events-none flex">
+                  {/* Continuous Global Audio Master Clock Ruler (0.0s .. totalProjectDurationSeconds) */}
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      audioScrubDragRef.current = true;
+                      onScrubGlobalFrame(clientXToGlobalFrame(e.clientX));
+                      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+                    }}
+                    title="Drag to scrub continuous Global Video Clock across all scenes"
+                    className="h-5 bg-[#0F1117] relative cursor-ew-resize z-10"
+                  >
                     {sceneSegments.map((seg) => {
-                      const widthPct = (seg.durF / totalProjectFrames) * 100;
+                      const leftPct = (seg.startSec / totalProjectDurationSeconds) * 100;
+                      const widthPct = (seg.durSec / totalProjectDurationSeconds) * 100;
+                      const isActive = seg.idx === activeSceneIndex;
+                      return (
+                        <div
+                          key={seg.id}
+                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                          className={`absolute top-0 bottom-0 border-r border-dashed border-[#2A2F3D] px-1.5 flex items-center justify-between pointer-events-none ${
+                            isActive ? 'bg-[#6366F1]/12' : ''
+                          }`}
+                        >
+                          <span className="text-[9px] font-mono text-slate-400 tabular-nums">
+                            {seg.startSec.toFixed(1)}s
+                          </span>
+                          <span
+                            style={{ color: isActive ? '#A5B4FC' : '#64748B' }}
+                            className="text-[9px] font-mono font-semibold"
+                          >
+                            S{seg.idx + 1}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Global Scene Boundary Vertical Dashed Guides across all Audio Tracks */}
+                  <div className="absolute left-0 right-0 top-5 bottom-0 pointer-events-none flex">
+                    {sceneSegments.map((seg) => {
+                      const widthPct = (seg.durSec / totalProjectDurationSeconds) * 100;
                       const isActive = seg.idx === activeSceneIndex;
                       return (
                         <div
                           key={seg.id}
                           style={{ width: `${widthPct}%` }}
-                          className={`h-full border-r border-dashed border-[#1E212B] relative ${
+                          className={`h-full border-r border-dashed border-[#252A38] ${
                             isActive ? 'bg-[#6366F1]/[0.04]' : ''
                           }`}
-                        >
-                          <span className="absolute top-0.5 right-1 text-[8px] font-mono text-slate-600">
-                            S{seg.idx + 1}
-                          </span>
-                        </div>
+                        />
                       );
                     })}
                   </div>
@@ -1474,18 +1600,16 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                       >
                         {trackClips.length === 0 && (
                           <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 pointer-events-none">
-                            Empty track — upload audio or add a Studio Beat
+                            Empty track — upload a full song or add a Studio Beat
                           </div>
                         )}
 
                         {trackClips.map((clip) => {
-                          const leftPct = (clip.startFrame / totalProjectFrames) * 100;
+                          const leftPct =
+                            (clip.timelineStart / totalProjectDurationSeconds) * 100;
                           const widthPct =
-                            ((clip.endFrame - clip.startFrame) / totalProjectFrames) * 100;
-                          const clipDurationSec = Math.max(
-                            0.1,
-                            (clip.endFrame - clip.startFrame) / 30
-                          );
+                            (clip.clipDuration / totalProjectDurationSeconds) * 100;
+                          const clipDurationSec = Math.max(0.1, clip.clipDuration);
                           const fadeInPct = Math.min(
                             45,
                             (clip.fadeInSec / clipDurationSec) * 100
@@ -1507,10 +1631,15 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                 e.stopPropagation();
                                 onSelectAudioTrack(track.id);
                                 if (razorMode) {
-                                  onSplitAudioClip(clip.id, clientXToGlobalFrame(e.clientX));
+                                  onSplitAudioClip(clip.id, clientXToGlobalSeconds(e.clientX));
                                   return;
                                 }
                                 onSelectAudioClip(clip.id);
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onSelectAudioClip(clip.id);
+                                onOpenSongSectionPicker(clip.id);
                               }}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
@@ -1521,14 +1650,17 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                   mode: 'move',
                                   clipId: clip.id,
                                   startClientX: e.clientX,
-                                  origStart: clip.startFrame,
-                                  origEnd: clip.endFrame,
-                                  origTrimOffset: clip.trimOffsetFrames,
+                                  origTimelineStart: clip.timelineStart,
+                                  origSourceOffset: clip.sourceOffset,
+                                  origClipDuration: clip.clipDuration,
+                                  sourceTotalDuration: clip.sourceTotalDuration,
+                                  sourceType: clip.sourceType,
+                                  fullSourcePeaks: clip.fullSourcePeaks,
                                   origFadeIn: clip.fadeInSec,
                                   origFadeOut: clip.fadeOutSec,
                                 };
                               }}
-                              className={`absolute top-1 bottom-1 rounded border overflow-hidden flex items-center justify-between px-1 transition-colors ${
+                              className={`group/clip absolute top-1 bottom-1 rounded border overflow-hidden flex items-center justify-between px-1 transition-colors ${
                                 razorMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
                               } ${clip.muted || isEffectivelyMuted ? 'opacity-40' : ''} ${
                                 isClipSelected
@@ -1536,7 +1668,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                   : 'bg-emerald-950/45 border-emerald-500/45 hover:border-cyan-400/75'
                               }`}
                             >
-                              {/* Waveform Bars */}
+                              {/* Sliced Non-Destructive Waveform Bars */}
                               <div className="absolute inset-0 flex items-center gap-[2px] px-2 pointer-events-none opacity-75">
                                 {clip.peaks.slice(0, 96).map((pk, idx) => (
                                   <div
@@ -1587,7 +1719,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                 </svg>
                               )}
 
-                              {/* Draggable Fade-In Handle (Top-Left Dot) */}
+                              {/* Draggable Fade-In Handle */}
                               <div
                                 style={{ left: `${Math.max(1, fadeInPct)}%` }}
                                 onPointerDown={(e) => {
@@ -1597,9 +1729,12 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                     mode: 'fade-in',
                                     clipId: clip.id,
                                     startClientX: e.clientX,
-                                    origStart: clip.startFrame,
-                                    origEnd: clip.endFrame,
-                                    origTrimOffset: clip.trimOffsetFrames,
+                                    origTimelineStart: clip.timelineStart,
+                                    origSourceOffset: clip.sourceOffset,
+                                    origClipDuration: clip.clipDuration,
+                                    sourceTotalDuration: clip.sourceTotalDuration,
+                                    sourceType: clip.sourceType,
+                                    fullSourcePeaks: clip.fullSourcePeaks,
                                     origFadeIn: clip.fadeInSec,
                                     origFadeOut: clip.fadeOutSec,
                                   };
@@ -1608,7 +1743,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                 className="absolute top-0.5 -translate-x-1/2 z-20 w-2.5 h-2.5 rounded-full bg-cyan-300 border border-[#0B0C10] cursor-ew-resize hover:scale-125 transition-transform"
                               />
 
-                              {/* Draggable Fade-Out Handle (Top-Right Dot) */}
+                              {/* Draggable Fade-Out Handle */}
                               <div
                                 style={{ right: `${Math.max(1, fadeOutPct)}%` }}
                                 onPointerDown={(e) => {
@@ -1618,9 +1753,12 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                     mode: 'fade-out',
                                     clipId: clip.id,
                                     startClientX: e.clientX,
-                                    origStart: clip.startFrame,
-                                    origEnd: clip.endFrame,
-                                    origTrimOffset: clip.trimOffsetFrames,
+                                    origTimelineStart: clip.timelineStart,
+                                    origSourceOffset: clip.sourceOffset,
+                                    origClipDuration: clip.clipDuration,
+                                    sourceTotalDuration: clip.sourceTotalDuration,
+                                    sourceType: clip.sourceType,
+                                    fullSourcePeaks: clip.fullSourcePeaks,
                                     origFadeIn: clip.fadeInSec,
                                     origFadeOut: clip.fadeOutSec,
                                   };
@@ -1629,7 +1767,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                 className="absolute top-0.5 translate-x-1/2 z-20 w-2.5 h-2.5 rounded-full bg-cyan-300 border border-[#0B0C10] cursor-ew-resize hover:scale-125 transition-transform"
                               />
 
-                              {/* Left Trim Handle */}
+                              {/* Left Non-Destructive Trim Handle (shifts timelineStart & sourceOffset) */}
                               <div
                                 onPointerDown={(e) => {
                                   e.stopPropagation();
@@ -1638,22 +1776,47 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                     mode: 'trim-start',
                                     clipId: clip.id,
                                     startClientX: e.clientX,
-                                    origStart: clip.startFrame,
-                                    origEnd: clip.endFrame,
-                                    origTrimOffset: clip.trimOffsetFrames,
+                                    origTimelineStart: clip.timelineStart,
+                                    origSourceOffset: clip.sourceOffset,
+                                    origClipDuration: clip.clipDuration,
+                                    sourceTotalDuration: clip.sourceTotalDuration,
+                                    sourceType: clip.sourceType,
+                                    fullSourcePeaks: clip.fullSourcePeaks,
                                     origFadeIn: clip.fadeInSec,
                                     origFadeOut: clip.fadeOutSec,
                                   };
                                 }}
-                                title="Trim Audio Start"
+                                title="Non-destructive Left Trim (shifts start & song offset; drag back out to restore)"
                                 className="relative z-10 w-1.5 h-5 rounded-sm bg-cyan-300 hover:bg-white cursor-ew-resize shrink-0"
                               />
 
-                              <span className="relative z-10 text-[10px] font-medium text-white bg-[#0B0C10]/80 px-1.5 py-0.5 rounded truncate pointer-events-none">
-                                {clip.name}
-                              </span>
+                              {/* Clip Label + Inline Pick Song Section Button */}
+                              <div className="relative z-10 flex items-center gap-1 min-w-0 px-1">
+                                <span className="text-[10px] font-medium text-white bg-[#0B0C10]/85 px-1.5 py-0.5 rounded truncate pointer-events-none">
+                                  {clip.name}
+                                  {clip.sourceOffset > 0.05 && (
+                                    <span className="ml-1 font-mono text-[9px] text-emerald-300">
+                                      @{formatAudioClock(clip.sourceOffset, false)}
+                                    </span>
+                                  )}
+                                </span>
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectAudioClip(clip.id);
+                                    onOpenSongSectionPicker(clip.id);
+                                  }}
+                                  title="Pick Song Section / Trim Source"
+                                  aria-label={`Pick Song Section for ${clip.name}`}
+                                  className="p-0.5 rounded bg-[#0B0C10]/90 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/50 transition-colors cursor-pointer shrink-0"
+                                >
+                                  <AudioWaveform className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
 
-                              {/* Right Trim Handle */}
+                              {/* Right Non-Destructive Trim Handle */}
                               <div
                                 onPointerDown={(e) => {
                                   e.stopPropagation();
@@ -1662,14 +1825,17 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                                     mode: 'trim-end',
                                     clipId: clip.id,
                                     startClientX: e.clientX,
-                                    origStart: clip.startFrame,
-                                    origEnd: clip.endFrame,
-                                    origTrimOffset: clip.trimOffsetFrames,
+                                    origTimelineStart: clip.timelineStart,
+                                    origSourceOffset: clip.sourceOffset,
+                                    origClipDuration: clip.clipDuration,
+                                    sourceTotalDuration: clip.sourceTotalDuration,
+                                    sourceType: clip.sourceType,
+                                    fullSourcePeaks: clip.fullSourcePeaks,
                                     origFadeIn: clip.fadeInSec,
                                     origFadeOut: clip.fadeOutSec,
                                   };
                                 }}
-                                title="Trim Audio End"
+                                title="Trim Audio End (non-destructive up to full song length)"
                                 className="relative z-10 w-1.5 h-5 rounded-sm bg-cyan-300 hover:bg-white cursor-ew-resize shrink-0"
                               />
                             </div>
@@ -1691,5 +1857,6 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
         </div>
       </div>
     </section>
+    </div>
   );
 };

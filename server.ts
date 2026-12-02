@@ -40,15 +40,86 @@ interface ProviderRequestConfig {
   customBaseUrl: string;
 }
 
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
+function normalizeProviderId(raw?: unknown): ProviderId {
+  if (
+    raw === 'byok-gemini' ||
+    raw === 'anthropic' ||
+    raw === 'openai' ||
+    raw === 'openrouter-custom'
+  ) {
+    return raw;
+  }
+  return 'platform-gemini';
+}
+
+function isCascadableModelError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests')
+  );
+}
+
+async function executeGeminiModelCascade<T>(args: {
+  ai: GoogleGenAI;
+  models: readonly string[];
+  execute: (ai: GoogleGenAI, model: string) => Promise<T>;
+  onFailover?: (nextModel: string, note: string) => void;
+}): Promise<{ result: T; modelUsed: string; failoverNotes: string[] }> {
+  const { ai, models, execute, onFailover } = args;
+  const failoverNotes: string[] = [];
+  let lastError: unknown;
+
+  for (let i = 0; i < models.length; i++) {
+    const currentModel = models[i];
+    try {
+      const result = await execute(ai, currentModel);
+      return { result, modelUsed: currentModel, failoverNotes };
+    } catch (err: unknown) {
+      lastError = err;
+      const hasNext = i + 1 < models.length;
+      if (hasNext && isCascadableModelError(err)) {
+        const nextModel = models[i + 1];
+        const note =
+          i === 0
+            ? `Switched to ${nextModel} due to high demand on primary model`
+            : `Switched to ${nextModel} due to high demand on ${currentModel}`;
+        failoverNotes.push(note);
+        onFailover?.(nextModel, note);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError;
+}
+
 const GEMINI_HTTP_OPTIONS = {
   headers: {
     'User-Agent': 'aistudio-build',
   },
 };
 
+let vertexAiUnavailable = false;
+
 function getVertexConfig() {
   const preferVertexAi =
-    Boolean(process.env.K_SERVICE) || process.env.USE_VERTEX_AI === 'true';
+    process.env.USE_VERTEX_AI === 'true' && !vertexAiUnavailable;
   const project = (process.env.GOOGLE_CLOUD_PROJECT || 'vibemotion-studio').trim();
   const location = (process.env.GOOGLE_CLOUD_LOCATION || 'us-central1').trim();
   return { preferVertexAi, project, location };
@@ -58,28 +129,95 @@ function getDefaultPlatformBackendLabel(): RuntimeBackendLabel {
   return getVertexConfig().preferVertexAi ? 'Vertex AI Cloud Run' : 'AI Studio Gemini';
 }
 
+function formatProviderError(providerLabel: string, err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown API error');
+  const trimmed = raw.trim();
+
+  // Extract concise message from nested JSON payloads returned by SDKs
+  let extracted = trimmed;
+  const jsonStart = trimmed.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart)) as {
+        error?: { message?: string; status?: string; code?: number };
+        message?: string;
+      };
+      if (parsed?.error?.message) {
+        const codePart = parsed.error.code ? `${parsed.error.code} ` : '';
+        const statusPart = parsed.error.status ? `${parsed.error.status}: ` : '';
+        extracted = `${codePart}${statusPart}${parsed.error.message}`;
+      } else if (parsed?.message) {
+        extracted = parsed.message;
+      }
+    } catch {
+      // Keep original text
+    }
+  }
+
+  const lower = extracted.toLowerCase();
+  if (
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return `${providerLabel} quota exceeded (429): ${extracted.slice(0, 220)}`;
+  }
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('permission_denied')
+  ) {
+    return `${providerLabel} authentication/permission error: ${extracted.slice(0, 220)}`;
+  }
+  return `${providerLabel} error: ${extracted.slice(0, 240)}`;
+}
+
 async function runGeminiWithVertexFallback<T>(args: {
   provider: ProviderId;
   customApiKey?: string;
-  execute: (ai: GoogleGenAI) => Promise<T>;
-}): Promise<{ result: T; runtimeBackend: RuntimeBackendLabel }> {
-  const { provider, customApiKey = '', execute } = args;
+  models?: readonly string[];
+  execute: (ai: GoogleGenAI, model: string) => Promise<T>;
+  onFailover?: (nextModel: string, note: string) => void;
+}): Promise<{
+  result: T;
+  runtimeBackend: RuntimeBackendLabel;
+  modelUsed: string;
+  failoverNotes: string[];
+}> {
+  const {
+    provider,
+    customApiKey = '',
+    models = GEMINI_FALLBACK_MODELS,
+    execute,
+    onFailover,
+  } = args;
+  const safeProvider = normalizeProviderId(provider);
 
-  // Custom BYOK Gemini always uses the user's explicit API key
-  if (provider === 'byok-gemini') {
-    const trimmedKey = customApiKey.trim();
-    if (!trimmedKey) {
-      throw new Error('No custom Google Gemini API key provided in BYOK settings.');
+  // ONLY require a user-entered API key when Custom Gemini BYOK is explicitly selected
+  if (safeProvider === 'byok-gemini') {
+    const trimmedCustomKey = customApiKey.trim();
+    if (!trimmedCustomKey) {
+      throw new Error(
+        'No custom Google Gemini API key provided. Enter your key in AI Engine & BYOK settings.'
+      );
     }
     const ai = new GoogleGenAI({
-      apiKey: trimmedKey,
+      apiKey: trimmedCustomKey,
       httpOptions: GEMINI_HTTP_OPTIONS,
     });
-    const result = await execute(ai);
-    return { result, runtimeBackend: 'Custom BYOK' };
+    try {
+      const cascaded = await executeGeminiModelCascade({ ai, models, execute, onFailover });
+      return { ...cascaded, runtimeBackend: 'Custom BYOK' };
+    } catch (err: unknown) {
+      throw new Error(formatProviderError('Gemini BYOK API', err));
+    }
   }
 
-  // Default Platform Gemini mode: prefer Vertex AI on Cloud Run, with automatic AI Studio fallback
+  // Default Platform Gemini mode: NEVER check or require a client-side custom API key.
+  // Use Vertex AI only when USE_VERTEX_AI === "true" on Cloud Run, otherwise process.env.GEMINI_API_KEY directly.
   const { preferVertexAi, project, location } = getVertexConfig();
   const studioApiKey = (process.env.GEMINI_API_KEY || '').trim();
 
@@ -91,38 +229,57 @@ async function runGeminiWithVertexFallback<T>(args: {
         location,
         httpOptions: GEMINI_HTTP_OPTIONS,
       });
-      const result = await execute(vertexAi);
-      return { result, runtimeBackend: 'Vertex AI Cloud Run' };
+      const cascaded = await executeGeminiModelCascade({
+        ai: vertexAi,
+        models,
+        execute,
+        onFailover,
+      });
+      return { ...cascaded, runtimeBackend: 'Vertex AI Cloud Run' };
     } catch (vertexErr: unknown) {
-      const msg = vertexErr instanceof Error ? vertexErr.message : String(vertexErr);
       if (studioApiKey) {
-        console.warn(
-          `[VibeMotion] Vertex AI (${project}/${location}) unavailable (${msg.slice(
-            0,
-            160
-          )}); falling back to AI Studio Gemini API key.`
-        );
-        const studioAi = new GoogleGenAI({
-          apiKey: studioApiKey,
-          httpOptions: GEMINI_HTTP_OPTIONS,
-        });
-        const result = await execute(studioAi);
-        return { result, runtimeBackend: 'AI Studio Gemini' };
+        vertexAiUnavailable = true;
+        try {
+          const studioAi = new GoogleGenAI({
+            apiKey: studioApiKey,
+            httpOptions: GEMINI_HTTP_OPTIONS,
+          });
+          const cascaded = await executeGeminiModelCascade({
+            ai: studioAi,
+            models,
+            execute,
+            onFailover,
+          });
+          return { ...cascaded, runtimeBackend: 'AI Studio Gemini' };
+        } catch (studioErr: unknown) {
+          throw new Error(formatProviderError('AI Studio Gemini', studioErr));
+        }
       }
-      throw vertexErr;
+      throw new Error(formatProviderError('Vertex AI Cloud Run', vertexErr));
     }
   }
 
   if (!studioApiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new Error(
+      'Platform Gemini secret (GEMINI_API_KEY) is not configured on the server.'
+    );
   }
 
-  const studioAi = new GoogleGenAI({
-    apiKey: studioApiKey,
-    httpOptions: GEMINI_HTTP_OPTIONS,
-  });
-  const result = await execute(studioAi);
-  return { result, runtimeBackend: 'AI Studio Gemini' };
+  try {
+    const studioAi = new GoogleGenAI({
+      apiKey: studioApiKey,
+      httpOptions: GEMINI_HTTP_OPTIONS,
+    });
+    const cascaded = await executeGeminiModelCascade({
+      ai: studioAi,
+      models,
+      execute,
+      onFailover,
+    });
+    return { ...cascaded, runtimeBackend: 'AI Studio Gemini' };
+  } catch (err: unknown) {
+    throw new Error(formatProviderError('AI Studio Gemini', err));
+  }
 }
 
 const KEYFRAME_SCHEMA = {
@@ -156,7 +313,7 @@ const FREEFORM_ELEMENT_SCHEMA = {
     y2: { type: Type.NUMBER, description: 'Relative end Y offset for line/arrow primitives' },
     points: {
       type: Type.ARRAY,
-      description: 'Exact polygon vertices relative to element (x,y), e.g. right triangle vertices',
+      description: 'Exact polygon vertices relative to element (x,y), e.g. parallelogram or right triangle vertices',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -165,6 +322,23 @@ const FREEFORM_ELEMENT_SCHEMA = {
         },
         required: ['x', 'y'],
       },
+    },
+    vertexLabels: {
+      type: Type.ARRAY,
+      description: 'Optional crisp vertex labels rendered outward from each polygon vertex, e.g. ["A", "B", "C", "D"]',
+      items: { type: Type.STRING },
+    },
+    parallelTicks: {
+      type: Type.INTEGER,
+      description: '1 or 2 chevron arrows centered on a line/arrow to mark opposite parallel sides (e.g. AB ∥ DC)',
+    },
+    tickMarks: {
+      type: Type.INTEGER,
+      description: '1 or 2 perpendicular congruence hash marks centered on a line to mark equal side lengths',
+    },
+    arcCount: {
+      type: Type.INTEGER,
+      description: '1 or 2 concentric angle arcs on an arc primitive to mark equal opposite interior angles',
     },
     width: { type: Type.NUMBER },
     height: { type: Type.NUMBER },
@@ -176,7 +350,7 @@ const FREEFORM_ELEMENT_SCHEMA = {
     color: { type: Type.STRING },
     strokeColor: { type: Type.STRING },
     strokeWidth: { type: Type.NUMBER },
-    fillOpacity: { type: Type.NUMBER, description: 'Fill opacity 0..1 for rect/polygon' },
+    fillOpacity: { type: Type.NUMBER, description: 'Fill opacity 0..1 for rect/polygon/arc sector wedge' },
     dashed: { type: Type.BOOLEAN },
     drawProgress: { type: Type.NUMBER, description: 'Initial draw progress 0..1' },
     opacity: { type: Type.NUMBER },
@@ -383,7 +557,7 @@ const QA_CAPTIONS_SCHEMA = {
 
 const SYSTEM_DIRECTOR_PROMPT = `You are VibeMotion Studio's Senior 2D Procedural Motion Graphics Director.
 You invent bespoke 2D vector compositions in Structured JSON format.
-Use "freeform-group" with atomic vector & diagram primitives (polygon with exact vertex points, rect, line, arrow with x2/y2, arc, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) and multi-step keyframes (including drawProgress 0..1 for stroke animation), plus accurate "bar-chart", "counter", "kinetic-text", "chat-bubbles", "saas-card", or "logo-intro" layers whenever relevant.
+Use "freeform-group" with atomic vector & diagram primitives (polygon with exact vertex points & vertexLabels, rect, line/arrow with x2/y2 + parallelTicks + tickMarks + midpoint text, arc with arcCount + angle text + fillOpacity wedge, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) and multi-step keyframes (including drawProgress 0..1 for stroke animation), plus accurate "bar-chart", "counter", "kinetic-text", "chat-bubbles", "saas-card", or "logo-intro" layers whenever relevant.
 Never write debug phrases like "Deterministic 30 FPS Code-Driven Motion".
 Valid motionCurve.preset values ONLY: "spring", "easeOutExpo", "overshoot", "slowInFastOut", "linear".`;
 
@@ -440,8 +614,14 @@ async function callStructuredLLM(args: {
   userPrompt: string;
   geminiSchema: Record<string, unknown>;
   fallbackJsonHint: string;
-}): Promise<{ data: unknown; runtimeBackend: RuntimeBackendLabel }> {
-  const { cfg, systemInstruction, userPrompt, geminiSchema, fallbackJsonHint } = args;
+  onFailover?: (nextModel: string, note: string) => void;
+}): Promise<{
+  data: unknown;
+  runtimeBackend: RuntimeBackendLabel;
+  modelUsed: string;
+  failoverNotes: string[];
+}> {
+  const { cfg, systemInstruction, userPrompt, geminiSchema, fallbackJsonHint, onFailover } = args;
 
   if (cfg.provider === 'anthropic') {
     if (!cfg.customApiKey.trim()) {
@@ -468,7 +648,12 @@ async function callStructuredLLM(args: {
     }
     const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
     const rawText = data.content?.find((c) => c.type === 'text')?.text || '{}';
-    return { data: stripJsonFences(rawText), runtimeBackend: 'Custom BYOK' };
+    return {
+      data: stripJsonFences(rawText),
+      runtimeBackend: 'Custom BYOK',
+      modelUsed: model,
+      failoverNotes: [],
+    };
   }
 
   if (cfg.provider === 'openai' || cfg.provider === 'openrouter-custom') {
@@ -527,16 +712,28 @@ async function callStructuredLLM(args: {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawText = data.choices?.[0]?.message?.content || '{}';
-    return { data: stripJsonFences(rawText), runtimeBackend: 'Custom BYOK' };
+    return {
+      data: stripJsonFences(rawText),
+      runtimeBackend: 'Custom BYOK',
+      modelUsed: model,
+      failoverNotes: [],
+    };
   }
 
-  // Built-in Platform Gemini (Vertex AI on Cloud Run with automatic AI Studio GEMINI_API_KEY fallback) OR BYOK Gemini API
-  const { result: parsedData, runtimeBackend } = await runGeminiWithVertexFallback({
+  // Built-in Platform Gemini (AI Studio / Vertex AI) OR BYOK Gemini API with Multi-Model Fallback Cascade
+  const {
+    result: parsedData,
+    runtimeBackend,
+    modelUsed,
+    failoverNotes,
+  } = await runGeminiWithVertexFallback({
     provider: cfg.provider,
     customApiKey: cfg.customApiKey,
-    execute: async (ai) => {
+    models: GEMINI_FALLBACK_MODELS,
+    onFailover,
+    execute: async (ai, model) => {
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model,
         contents: userPrompt,
         config: {
           systemInstruction,
@@ -546,13 +743,13 @@ async function callStructuredLLM(args: {
       });
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
-        throw new Error('Empty response received from Gemini model.');
+        throw new Error(`Empty response received from ${model}.`);
       }
       return stripJsonFences(rawText);
     },
   });
 
-  return { data: parsedData, runtimeBackend };
+  return { data: parsedData, runtimeBackend, modelUsed, failoverNotes };
 }
 
 // Local JSON fallback project store for guest/offline ?project=<id> share links
@@ -590,6 +787,8 @@ async function startServer() {
       vertexProject: vertex.project,
       vertexLocation: vertex.location,
       runtimeBackend: getDefaultPlatformBackendLabel(),
+      defaultModel: GEMINI_FALLBACK_MODELS[0],
+      fallbackModels: GEMINI_FALLBACK_MODELS,
     });
   });
 
@@ -666,7 +865,9 @@ async function startServer() {
       }
 
       const effectiveProvider: ProviderId =
-        provider === 'byok-gemini' && customApiKey.trim() ? 'byok-gemini' : 'platform-gemini';
+        normalizeProviderId(provider) === 'byok-gemini' ? 'byok-gemini' : 'platform-gemini';
+      const effectiveCustomKey =
+        effectiveProvider === 'byok-gemini' ? customApiKey.trim() : '';
 
       const promptHint =
         languageMode === 'ur-rtl'
@@ -682,19 +883,20 @@ async function startServer() {
         },
       };
 
-      const { result: transcript, runtimeBackend } = await runGeminiWithVertexFallback({
+      const { result: transcript, runtimeBackend, modelUsed } = await runGeminiWithVertexFallback({
         provider: effectiveProvider,
-        customApiKey,
-        execute: async (ai) => {
+        customApiKey: effectiveCustomKey,
+        models: ['gemini-3.5-transcribe'],
+        execute: async (ai, model) => {
           const response = await ai.models.generateContent({
-            model: 'gemini-3.5-transcribe',
+            model,
             contents: { parts: [audioPart, { text: promptHint }] },
           });
           return (response.text || '').trim();
         },
       });
 
-      res.json({ transcript, runtimeBackend });
+      res.json({ transcript, runtimeBackend, activeModel: modelUsed });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Audio transcription failed';
       res.status(500).json({ error: msg });
@@ -741,15 +943,24 @@ async function startServer() {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
+    const safeProvider = normalizeProviderId(provider);
     const cfg: ProviderRequestConfig = {
-      provider,
-      customApiKey,
+      provider: safeProvider,
+      customApiKey: safeProvider === 'platform-gemini' ? '' : customApiKey.trim(),
       modelId,
       customBaseUrl,
     };
     const providerLabel = getProviderLabel(cfg);
     let activeRuntimeBackend: RuntimeBackendLabel =
       cfg.provider === 'platform-gemini' ? getDefaultPlatformBackendLabel() : 'Custom BYOK';
+    let activeModel: string =
+      cfg.provider === 'anthropic'
+        ? cfg.modelId.trim() || 'claude-sonnet-4-5'
+        : cfg.provider === 'openai'
+        ? cfg.modelId.trim() || 'gpt-4o'
+        : cfg.provider === 'openrouter-custom'
+        ? cfg.modelId.trim() || 'custom'
+        : GEMINI_FALLBACK_MODELS[0];
     const isEdit = promptMode === 'edit-layer' && Boolean(selectedLayer);
     const langDirective = getLanguageDirective(languageMode);
 
@@ -785,7 +996,17 @@ async function startServer() {
         trace,
         provider: providerLabel,
         runtimeBackend: activeRuntimeBackend,
+        activeModel,
       });
+
+    const createFailoverHandler = (agentIndex: number) => (nextModel: string, note: string) => {
+      activeModel = nextModel;
+      trace[agentIndex] = {
+        ...trace[agentIndex],
+        decisions: [...trace[agentIndex].decisions, note],
+      };
+      emitTrace();
+    };
 
     try {
       // ================================================================
@@ -822,8 +1043,10 @@ Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1
         geminiSchema: DIRECTOR_STORYBOARD_SCHEMA,
         fallbackJsonHint:
           'Return JSON: { projectTitle, narrativeSummary, paletteHex: ["#..."], decisions: ["..."], storyboardScenes: [{ title, durationInFrames, headline, subtext, visualConcept, dataHighlight?, captionLine1?, captionLine2?, direction: "ltr"|"rtl" }] }.',
+        onFailover: createFailoverHandler(0),
       });
       activeRuntimeBackend = directorResult.runtimeBackend;
+      activeModel = directorResult.modelUsed;
       const storyboard = directorResult.data as {
         projectTitle?: string;
         narrativeSummary?: string;
@@ -857,9 +1080,10 @@ Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1
           storyboard.narrativeSummary ||
           `Planned ${plannedScenes.length || 2} scenes (${totalPlannedSec}s at 30 FPS)`,
         decisions: [
+          ...directorResult.failoverNotes,
           ...(Array.isArray(storyboard.decisions) ? storyboard.decisions.slice(0, 3) : []),
           `Storyboard: ${plannedScenes.length || 2} scenes · ${totalPlannedSec}s · ${aspectRatio}`,
-        ].slice(0, 4),
+        ].slice(0, 5),
       };
       emitTrace();
 
@@ -883,13 +1107,14 @@ ${langDirective}
 CRITICAL DESIGN RULES:
 1. Build bespoke, non-generic 2D vector compositions with clean matte backgrounds (#0B0C10, #12141B, or subtle dark gradients).
 2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual stage PLUS a crisp foreground "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card" layer.
-3. FOR EDUCATIONAL, MATH, SCIENCE, OR ARCHITECTURE PROMPTS (e.g. Pythagorean theorem proof, geometry, physics, flowcharts, system diagrams):
-   - Construct authentic visual vector diagrams inside "freeform-group" using:
-     * "polygon" with exact vertex "points: [{x,y}, ...]" (e.g., right-angled triangle) and animated "drawProgress" keyframes (0 -> 1)
-     * "rect" squares/blocks attached cleanly to sides (e.g., growing a², b², c² squares with text: "a²", "b²", "c²", fillOpacity: 0.25, and rotated hypotenuse square)
-     * "arrow" and "line" with x2/y2 endpoints, optional dashed: true, and drawProgress keyframes
-     * "arc" for angle markers and "math-badge" for crisp step-by-step equations like "a² + b² = c²"
-   - Do NOT substitute generic promo text or random starbursts when a diagram or proof is requested!
+3. FOR EDUCATIONAL, MATH, GEOMETRY, SCIENCE, OR ARCHITECTURE PROMPTS (e.g. parallelograms, Pythagorean theorem proof, triangles, circles, physics vectors, flowcharts, system diagrams):
+   - Construct crisp, mathematically accurate vector diagrams inside "freeform-group" using:
+     * "polygon" with exact vertex "points: [{x,y}, ...]", "vertexLabels: [\"A\", \"B\", \"C\", \"D\"]", "fillOpacity: 0.16", and animated "drawProgress" keyframes (0 -> 1).
+     * For PARALLELOGRAMS specifically: place 4 vertices e.g. A(-200, 95), B(120, 95), C(200, -95), D(-120, -95) with vertexLabels ["A", "B", "C", "D"]; overlay animated opposite parallel "line" segments with "parallelTicks: 1" & "tickMarks: 1" (AB ∥ DC in emerald #10B981) and "parallelTicks: 2" & "tickMarks: 2" (AD ∥ BC in sky #38BDF8) with crisp side labels in "text"; add equal opposite angle "arc" markers at opposite vertices (e.g. vertices A & C with "arcCount: 1", "fillOpacity: 0.25", "text: \"α\"", and vertices B & D with "arcCount: 2", "fillOpacity: 0.25", "text: \"β\""); add dashed diagonal "line" guides ("dashed: true", animated "drawProgress" 0 -> 1) connecting A→C and B→D with a glowing midpoint intersection "circle"; and place clean Urdu/English "math-badge" callouts (e.g. "AB ∥ DC · AD ∥ BC" or "متوازی الاضلاع · ∠A = ∠C").
+     * For PYTHAGOREAN THEOREM or TRIANGLES: use exact right-triangle "polygon" with "vertexLabels", growing "rect" squares (a², b², c² with fillOpacity 0.25), and "math-badge" equations ("a² + b² = c²").
+     * "arrow" and "line" with x2/y2 endpoints, optional dashed: true, parallelTicks, tickMarks, midpoint "text" label, and drawProgress keyframes.
+     * "arc" for labeled angle markers ("arcCount", "startAngle", "endAngle", "fillOpacity", "text") and "math-badge" for formulas/bilingual callouts.
+   - Do NOT substitute generic promo text, Urdu shop offers, or random starbursts when a math/science diagram or explainer is requested!
 4. For any numeric stats, discounts, ratings, or growth metrics mentioned in the storyboard, synthesize a genuine "bar-chart" or "counter" layer with accurate numbers matching the brief.
 5. Keep text vertically within y: 18..72 so it never collides with bottom kinetic captions.
 6. For Urdu text, ALWAYS set props.textDirection = "rtl" and props.fontFamily = "urdu".
@@ -906,8 +1131,10 @@ CRITICAL DESIGN RULES:
           userPrompt: architectPrompt,
           geminiSchema: LAYER_SCHEMA,
           fallbackJsonHint: 'Return JSON for a single MotionLayer object.',
+          onFailover: createFailoverHandler(1),
         });
         activeRuntimeBackend = editResult.runtimeBackend;
+        activeModel = editResult.modelUsed;
         const editedLayer = editResult.data as MotionLayer;
 
         trace[1] = {
@@ -916,13 +1143,14 @@ CRITICAL DESIGN RULES:
           durationMs: Date.now() - t2,
           summary: `Re-architected "${editedLayer.name || selectedLayer.name}" (${editedLayer.type})`,
           decisions: [
+            ...editResult.failoverNotes,
             `Motion curve: ${editedLayer.motionCurve?.preset || 'spring'} (peak ${Math.round(
               (editedLayer.motionCurve?.targetPeak ?? 1) * 100
             )}%)`,
             editedLayer.props?.elements?.length
               ? `Synthesized ${editedLayer.props.elements.length} atomic vector elements`
               : `Updated ${editedLayer.type} layer constants & timing`,
-          ],
+          ].slice(0, 5),
         };
         emitTrace();
 
@@ -962,6 +1190,7 @@ CRITICAL DESIGN RULES:
         sendEvent('complete', {
           provider: providerLabel,
           runtimeBackend: activeRuntimeBackend,
+          activeModel,
           mode: 'edit-layer',
           layer: finalLayer,
           trace,
@@ -984,8 +1213,10 @@ CRITICAL DESIGN RULES:
         geminiSchema: MULTI_SCENE_BUNDLE_SCHEMA,
         fallbackJsonHint:
           'Return JSON: { scenes: [2 to 3 complete MotionScene objects with layers and backgroundGradient], architectureNotes: ["..."] }.',
+        onFailover: createFailoverHandler(1),
       });
       activeRuntimeBackend = archResult.runtimeBackend;
+      activeModel = archResult.modelUsed;
       const archBundle = archResult.data as {
         scenes?: MotionScene[];
         architectureNotes?: string[];
@@ -1006,11 +1237,12 @@ CRITICAL DESIGN RULES:
         durationMs: Date.now() - t2,
         summary: `Synthesized ${rawScenes.length} scenes, ${totalLayers} layers & ${totalElements} vector primitives`,
         decisions: [
+          ...archResult.failoverNotes,
           ...(Array.isArray(archBundle.architectureNotes)
             ? archBundle.architectureNotes.slice(0, 2)
             : []),
           `Compiled ${totalLayers} procedural layers across ${rawScenes.length} scenes`,
-        ].slice(0, 4),
+        ].slice(0, 5),
       };
       emitTrace();
 
@@ -1048,6 +1280,7 @@ ${langDirective}`;
           }))
         )}`;
 
+        let qaFailoverNotes: string[] = [];
         const qaResult = await callStructuredLLM({
           cfg,
           systemInstruction: qaSystem,
@@ -1055,8 +1288,11 @@ ${langDirective}`;
           geminiSchema: QA_CAPTIONS_SCHEMA,
           fallbackJsonHint:
             'Return JSON: { auditSummary, accessibilityDecisions: ["..."], sceneCaptions: [{ sceneIndex, captions: [{ id, startFrame, endFrame, text, secondaryText?, direction: "ltr"|"rtl" }] }] }.',
+          onFailover: createFailoverHandler(2),
         });
         activeRuntimeBackend = qaResult.runtimeBackend;
+        activeModel = qaResult.modelUsed;
+        qaFailoverNotes = qaResult.failoverNotes;
         const qaReview = qaResult.data as {
           auditSummary?: string;
           accessibilityDecisions?: string[];
@@ -1064,7 +1300,9 @@ ${langDirective}`;
         };
 
         if (Array.isArray(qaReview.accessibilityDecisions)) {
-          llmQaDecisions = qaReview.accessibilityDecisions.slice(0, 2);
+          llmQaDecisions = [...qaFailoverNotes, ...qaReview.accessibilityDecisions.slice(0, 2)];
+        } else if (qaFailoverNotes.length > 0) {
+          llmQaDecisions = qaFailoverNotes;
         }
         if (Array.isArray(qaReview.sceneCaptions)) {
           scenesWithCaptions = rawScenes.map((sc, idx) => {
@@ -1081,7 +1319,7 @@ ${langDirective}`;
 
       // Deterministic programmatic QA self-healing (WCAG luminance math, overflow clamp, chart integrity, RTL enforcement)
       const healed = runDeterministicQaHeal(scenesWithCaptions, languageMode, aspectRatio);
-      const combinedDecisions = [...healed.auditLog, ...llmQaDecisions].slice(0, 4);
+      const combinedDecisions = [...llmQaDecisions, ...healed.auditLog].slice(0, 5);
 
       trace[2] = {
         ...trace[2],
@@ -1098,6 +1336,7 @@ ${langDirective}`;
       sendEvent('complete', {
         provider: providerLabel,
         runtimeBackend: activeRuntimeBackend,
+        activeModel,
         mode: 'new-scene',
         projectTitle: storyboard.projectTitle,
         scenes: healed.scenes,
@@ -1158,14 +1397,20 @@ ${langDirective}`;
           )}\n\nUser Instruction: ${prompt}${brandContext}`
         : `Invent a bespoke 2D procedural motion graphics scene (150 frames at 30 FPS) tailored to:\n"${prompt}"${brandContext}`;
 
+      const safeProvider = normalizeProviderId(provider);
       const cfg: ProviderRequestConfig = {
-        provider,
-        customApiKey,
+        provider: safeProvider,
+        customApiKey: safeProvider === 'platform-gemini' ? '' : customApiKey.trim(),
         modelId,
         customBaseUrl,
       };
 
-      const { data: result, runtimeBackend } = await callStructuredLLM({
+      const {
+        data: result,
+        runtimeBackend,
+        modelUsed,
+        failoverNotes,
+      } = await callStructuredLLM({
         cfg,
         systemInstruction: SYSTEM_DIRECTOR_PROMPT,
         userPrompt: fullPrompt,
@@ -1178,6 +1423,8 @@ ${langDirective}`;
       res.json({
         provider: getProviderLabel(cfg),
         runtimeBackend,
+        activeModel: modelUsed,
+        failoverNotes,
         mode: promptMode,
         data: result,
       });
