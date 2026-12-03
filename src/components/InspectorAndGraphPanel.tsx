@@ -651,20 +651,42 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
           />
         </div>
 
-        {/* Subtext */}
+        {/* Subtext / Multi-Line Paragraph Body */}
         <div className="space-y-1">
-          <label className="block text-[11px] font-medium text-slate-400">Subtext / Caption</label>
-          <input
-            type="text"
-            value={props.subtext}
-            onChange={(e) =>
-              onUpdateLayer(selectedLayer.id, (l) => ({
-                ...l,
-                props: { ...l.props, subtext: e.target.value },
-              }))
-            }
-            className="w-full bg-[#090A0F] border border-[#1E2230] focus:border-[#6366F1] rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none"
-          />
+          <label className="block text-[11px] font-medium text-slate-400">
+            {selectedLayer.type === 'editorial-paragraph'
+              ? 'Paragraph Body (Multi-Line)'
+              : 'Subtext / Caption'}
+          </label>
+          {selectedLayer.type === 'editorial-paragraph' ? (
+            <textarea
+              rows={5}
+              dir={props.textDirection === 'rtl' ? 'rtl' : 'auto'}
+              value={props.subtext}
+              onChange={(e) =>
+                onUpdateLayer(selectedLayer.id, (l) => ({
+                  ...l,
+                  props: { ...l.props, subtext: e.target.value },
+                }))
+              }
+              className={`w-full bg-[#090A0F] border border-[#1E2230] focus:border-[#6366F1] rounded-md px-2.5 py-2 text-xs text-slate-100 focus:outline-none resize-y leading-relaxed select-text ${
+                props.fontFamily === 'urdu' ? 'font-urdu text-right' : ''
+              }`}
+            />
+          ) : (
+            <input
+              type="text"
+              dir={props.textDirection === 'rtl' ? 'rtl' : 'auto'}
+              value={props.subtext}
+              onChange={(e) =>
+                onUpdateLayer(selectedLayer.id, (l) => ({
+                  ...l,
+                  props: { ...l.props, subtext: e.target.value },
+                }))
+              }
+              className="w-full bg-[#090A0F] border border-[#1E2230] focus:border-[#6366F1] rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none"
+            />
+          )}
         </div>
 
         {/* Colors Row */}

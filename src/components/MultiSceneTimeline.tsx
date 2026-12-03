@@ -154,6 +154,38 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
   const videoTrackRef = useRef<HTMLDivElement | null>(null);
   const audioGridRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sceneStripScrollRef = useRef<HTMLDivElement | null>(null);
+  const videoTrackScrollRef = useRef<HTMLDivElement | null>(null);
+  const audioTrackScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Smooth vertical mouse-wheel -> horizontal scroll on Scene Strip & Timeline Track Scrollers
+  useEffect(() => {
+    const attachWheel = (el: HTMLDivElement | null, alwaysHorizontal: boolean) => {
+      if (!el) return () => {};
+      const onWheel = (e: WheelEvent) => {
+        if (Math.abs(e.deltaY) === 0) return;
+        const canScrollX = el.scrollWidth > el.clientWidth + 2;
+        if (!canScrollX) return;
+        const canScrollY = !alwaysHorizontal && el.scrollHeight > el.clientHeight + 2;
+        if (!canScrollY || e.shiftKey) {
+          e.preventDefault();
+          el.scrollLeft += e.deltaY;
+        }
+      };
+      el.addEventListener('wheel', onWheel, { passive: false });
+      return () => el.removeEventListener('wheel', onWheel);
+    };
+
+    const cleanScene = attachWheel(sceneStripScrollRef.current, true);
+    const cleanVideo = attachWheel(videoTrackScrollRef.current, false);
+    const cleanAudio = attachWheel(audioTrackScrollRef.current, true);
+
+    return () => {
+      cleanScene();
+      cleanVideo();
+      cleanAudio();
+    };
+  }, []);
 
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
   const [razorMode, setRazorMode] = useState<boolean>(false);
@@ -516,7 +548,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
       >
       {/* ROW 1: Dedicated Always-Visible Scene Navigator Strip */}
       <div className="h-9 px-3 border-b border-[#1E212B] bg-[#0F1117] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 min-w-0">
+        <div
+          ref={sceneStripScrollRef}
+          className="flex items-center gap-1.5 overflow-x-auto py-0.5 min-w-0"
+        >
           <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 mr-1 shrink-0">
             Scenes
           </span>
@@ -948,7 +983,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
           </div>
 
           {/* Right Video Ruler + Layer Timing Bars (Zoomable) */}
-          <div className="flex-1 overflow-x-auto overflow-y-auto bg-[#0B0C10] min-w-0">
+          <div
+            ref={videoTrackScrollRef}
+            className="flex-1 overflow-x-auto overflow-y-auto bg-[#0B0C10] min-w-0"
+          >
             <div
               ref={videoTrackRef}
               style={{ width: `${timelineZoom * 100}%`, minWidth: '100%' }}
@@ -1520,7 +1558,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
               </div>
 
               {/* Right Global Multi-Scene Master Audio Lanes (0.0s to totalProjectDurationSeconds) */}
-              <div className="flex-1 overflow-x-auto bg-[#0B0C10] min-w-0">
+              <div
+                ref={audioTrackScrollRef}
+                className="flex-1 overflow-x-auto bg-[#0B0C10] min-w-0"
+              >
                 <div
                   ref={audioGridRef}
                   style={{ width: `${timelineZoom * 100}%`, minWidth: '100%' }}

@@ -30,6 +30,7 @@ export const ASPECT_RATIOS: Record<AspectRatioKey, AspectRatioSpec> = {
 
 export type LayerType =
   | 'kinetic-text'
+  | 'editorial-paragraph'
   | 'bar-chart'
   | 'chat-bubbles'
   | 'counter'

@@ -1,4 +1,5 @@
 import React from 'react';
+import type { User } from 'firebase/auth';
 import {
   Check,
   Cloud,
@@ -7,6 +8,7 @@ import {
   Download,
   Film,
   Loader2,
+  LogIn,
   Maximize2,
   Minimize2,
   Monitor,
@@ -38,6 +40,8 @@ interface TopHeaderBarProps {
   onToggleFocusMode: () => void;
   isInspectorOpen: boolean;
   onToggleInspector: () => void;
+  authUser: User | null;
+  onOpenAuthModal: () => void;
 }
 
 function getProviderBadgeLabel(settings: AIEngineSettings): { text: string; isDefault: boolean } {
@@ -76,6 +80,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   onToggleFocusMode,
   isInspectorOpen,
   onToggleInspector,
+  authUser,
+  onOpenAuthModal,
 }) => {
   const providerBadge = getProviderBadgeLabel(engineSettings);
 
@@ -226,6 +232,29 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           <span className="font-mono text-[10px] text-slate-400 tabular-nums">
             {collaboratorCount}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAuthModal}
+          className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0B0C10] hover:bg-[#191C26] border border-[#1E212B] hover:border-[#6366F1]/50 text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title={authUser ? `Signed in as ${authUser.email || authUser.displayName}` : 'Sign in with Google'}
+        >
+          {authUser ? (
+            <>
+              <span className="w-4 h-4 rounded-full bg-[#10B981]/25 border border-[#10B981]/60 text-[#10B981] text-[9px] font-bold flex items-center justify-center shrink-0">
+                {(authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()}
+              </span>
+              <span className="hidden xl:inline max-w-[76px] truncate">
+                {(authUser.displayName || 'Account').split(' ')[0]}
+              </span>
+            </>
+          ) : (
+            <>
+              <LogIn className="w-3.5 h-3.5 text-slate-400" />
+              <span className="hidden xl:inline">Sign In</span>
+            </>
+          )}
         </button>
 
         <button

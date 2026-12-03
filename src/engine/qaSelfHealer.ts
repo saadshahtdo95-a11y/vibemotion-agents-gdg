@@ -1,11 +1,43 @@
 import type {
+  FreeformElement,
+  FreeformElementKind,
   LanguageMode,
+  LayerType,
   MotionLayer,
   MotionScene,
   SceneCaption,
 } from '../types/motion.ts';
 
 const URDU_REGEX = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+const VALID_FREEFORM_KINDS = new Set<FreeformElementKind>([
+  'circle',
+  'rect',
+  'rounded-card',
+  'polygon',
+  'line',
+  'arrow',
+  'arc',
+  'grid',
+  'ring',
+  'starburst',
+  'particles',
+  'svg-path',
+  'icon',
+  'text',
+  'math-badge',
+]);
+
+const MATH_GEOMETRY_REGEX =
+  /\b(parallelogram|triangle|pythagor|theorem|geometry|geometric\s+proof|polygon|diagonal|vertex|vertices|hypotenuse|angle\s+arc|congruent|parallel\s+sides|trigonometr|equation|algebra|calculus|coordinate\s+plane|right\s+angle|bisector|math\s+proof)\b|متوازی|مثلث|زاویہ|جیومیٹری|فیثاغورث/i;
+
+const HERITAGE_ARCHITECTURE_REGEX =
+  /\b(mosque|masjid|lahore|badshahi|minar|fort|shahi|qila|mughal|architecture|heritage|history|historical|monument|dome|arch|palace|culture|cultural|pakistan|islamabad|faisal|karachi|multan|peshawar|tomb|shrine)\b|لاہور|بادشاہی|مسجد|تاریخ|قلعہ|مینار|مغل|پاکستان/i;
+
+export function isMathOrGeometryPrompt(text?: string | null): boolean {
+  if (!text) return false;
+  return MATH_GEOMETRY_REGEX.test(text);
+}
 
 export function containsUrdu(text: string | undefined | null): boolean {
   if (!text) return false;
@@ -55,6 +87,182 @@ function getEffectiveSceneBg(scene: MotionScene): string {
   return scene.backgroundColor || '#090A0F';
 }
 
+function synthesizeFallbackFreeformElements(
+  contextText: string,
+  accentColor: string
+): FreeformElement[] {
+  const accent = parseHexColor(accentColor) ? accentColor : '#6366F1';
+  const isHeritage = HERITAGE_ARCHITECTURE_REGEX.test(contextText);
+
+  if (isHeritage) {
+    // Stylized Mughal / architectural arch silhouette, horizon lines, subtle rings & floating dust particles
+    return [
+      {
+        id: 'heal-arch-grid',
+        kind: 'grid',
+        x: 0,
+        y: 0,
+        width: 760,
+        height: 440,
+        strokeColor: accent,
+        strokeWidth: 1,
+        opacity: 0.14,
+      },
+      {
+        id: 'heal-dome-halo',
+        kind: 'ring',
+        x: 0,
+        y: -40,
+        radius: 175,
+        strokeColor: accent,
+        strokeWidth: 2,
+        opacity: 0.32,
+        glow: 10,
+      },
+      {
+        id: 'heal-central-dome',
+        kind: 'arc',
+        x: 0,
+        y: 25,
+        radius: 120,
+        startAngle: 180,
+        endAngle: 360,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 3,
+        fillOpacity: 0.16,
+        opacity: 0.78,
+        keyframes: [
+          { frame: 0, drawProgress: 0, opacity: 0.2 },
+          { frame: 28, drawProgress: 1, opacity: 0.85 },
+        ],
+      },
+      {
+        id: 'heal-minaret-left',
+        kind: 'rect',
+        x: -185,
+        y: 20,
+        width: 24,
+        height: 180,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 2,
+        fillOpacity: 0.15,
+        opacity: 0.65,
+      },
+      {
+        id: 'heal-minaret-right',
+        kind: 'rect',
+        x: 185,
+        y: 20,
+        width: 24,
+        height: 180,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 2,
+        fillOpacity: 0.15,
+        opacity: 0.65,
+      },
+      {
+        id: 'heal-horizon',
+        kind: 'line',
+        x: -290,
+        y: 112,
+        x2: 290,
+        y2: 112,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        opacity: 0.55,
+      },
+      {
+        id: 'heal-ambient-particles',
+        kind: 'particles',
+        x: 0,
+        y: -20,
+        width: 680,
+        height: 360,
+        color: accent,
+        particleCount: 18,
+        opacity: 0.45,
+      },
+    ];
+  }
+
+  // Modern editorial / SaaS / motion backdrop: layered rings, sleek framing rails & subtle particles
+  return [
+    {
+      id: 'heal-stage-grid',
+      kind: 'grid',
+      x: 0,
+      y: 0,
+      width: 780,
+      height: 440,
+      strokeColor: accent,
+      strokeWidth: 1,
+      opacity: 0.14,
+    },
+    {
+      id: 'heal-outer-ring',
+      kind: 'ring',
+      x: 0,
+      y: 0,
+      radius: 210,
+      strokeColor: accent,
+      strokeWidth: 2.5,
+      dashed: true,
+      opacity: 0.36,
+      keyframes: [
+        { frame: 0, scale: 0.82, rotation: 0, opacity: 0.15 },
+        { frame: 40, scale: 1.0, rotation: 24, opacity: 0.42 },
+      ],
+    },
+    {
+      id: 'heal-inner-ring',
+      kind: 'ring',
+      x: 0,
+      y: 0,
+      radius: 132,
+      strokeColor: '#38BDF8',
+      strokeWidth: 2,
+      opacity: 0.32,
+      glow: 8,
+    },
+    {
+      id: 'heal-rail-top',
+      kind: 'line',
+      x: -260,
+      y: -155,
+      x2: 260,
+      y2: -155,
+      strokeColor: accent,
+      strokeWidth: 2,
+      opacity: 0.38,
+    },
+    {
+      id: 'heal-rail-bottom',
+      kind: 'line',
+      x: -260,
+      y: 155,
+      x2: 260,
+      y2: 155,
+      strokeColor: accent,
+      strokeWidth: 2,
+      opacity: 0.38,
+    },
+    {
+      id: 'heal-particles',
+      kind: 'particles',
+      x: 0,
+      y: 0,
+      width: 700,
+      height: 380,
+      color: accent,
+      particleCount: 16,
+      opacity: 0.42,
+    },
+  ];
+}
+
 export interface QaHealResult {
   scenes: MotionScene[];
   healedCount: number;
@@ -67,23 +275,28 @@ export interface QaHealResult {
  * 1. Enforces WCAG AA contrast ratio (>= 4.5:1) between foreground text & background.
  * 2. Prevents canvas text overflow and reserves safe bottom zone for kinetic captions.
  * 3. Verifies numeric bar-chart & counter math integrity.
- * 4. Auto-detects Urdu script to enforce RTL direction & Noto Nastaliq Urdu font.
- * 5. Ensures synchronized bottom kinetic captions exist for every scene.
+ * 4. Guarantees zero empty freeform-group boxes and strips stray math vertex labels from non-math scenes.
+ * 5. Auto-detects Urdu script to enforce RTL direction & Noto Nastaliq Urdu font.
+ * 6. Ensures synchronized bottom kinetic captions exist for every scene.
  */
 export function runDeterministicQaHeal(
   rawScenes: MotionScene[],
   languageMode: LanguageMode,
-  aspectRatio: '16:9' | '9:16' | '1:1' = '16:9'
+  aspectRatio: '16:9' | '9:16' | '1:1' = '16:9',
+  promptText?: string
 ): QaHealResult {
   const auditLog: string[] = [];
   let healedCount = 0;
 
   const isPortrait = aspectRatio === '9:16';
+  const promptIsMath = isMathOrGeometryPrompt(promptText);
 
   const healedScenes = rawScenes.map((scene, sceneIdx) => {
-    const dur = Math.max(60, Math.min(600, Math.round(scene.durationInFrames || 150)));
+    const dur = Math.max(30, Math.min(900, Math.round(scene.durationInFrames || 150)));
     const bgHex = getEffectiveSceneBg(scene);
     const sceneNotes: string[] = [];
+    const sceneContextText = `${promptText || ''} ${scene.title || ''}`;
+    const allowMathLabels = promptIsMath || isMathOrGeometryPrompt(scene.title);
 
     const bgRgb = parseHexColor(bgHex) || [9, 10, 15];
     const bgLum = relativeLuminance(bgRgb);
@@ -91,6 +304,13 @@ export function runDeterministicQaHeal(
 
     const healedLayers: MotionLayer[] = (scene.layers || []).map((layer) => {
       const nextProps = { ...layer.props };
+
+      // Normalize 'story-card' alias to 'editorial-paragraph'
+      let normalizedType: LayerType = layer.type;
+      if ((layer.type as string) === 'story-card') {
+        normalizedType = 'editorial-paragraph';
+      }
+
       const textCombined = `${nextProps.text || ''} ${nextProps.subtext || ''}`;
       const isUrduContent =
         containsUrdu(textCombined) ||
@@ -109,37 +329,59 @@ export function runDeterministicQaHeal(
       }
 
       // 2. WCAG AA Contrast Enforcement (>= 4.5:1)
-      const currentRatio = getContrastRatio(nextProps.color || '#F8FAFC', bgHex);
-      if (currentRatio < 4.5) {
-        const nextRatio = getContrastRatio(safeHighContrastFg, bgHex);
-        nextProps.color = safeHighContrastFg;
-        healedCount++;
-        const msg = `Scene ${sceneIdx + 1}: Boosted "${layer.name}" text contrast ${currentRatio.toFixed(1)}:1 → ${nextRatio.toFixed(1)}:1 (WCAG AA)`;
-        auditLog.push(msg);
-        sceneNotes.push(msg);
+      // Editorial paragraph renders over its own dark glass card, so ensure light crisp foreground text
+      if (normalizedType === 'editorial-paragraph') {
+        const cardContrast = getContrastRatio(nextProps.color || '#F8FAFC', '#10131D');
+        if (cardContrast < 4.5) {
+          nextProps.color = '#F8FAFC';
+          healedCount++;
+          const msg = `Scene ${sceneIdx + 1}: Boosted editorial paragraph "${layer.name}" contrast for dark glass card`;
+          auditLog.push(msg);
+          sceneNotes.push(msg);
+        }
+      } else {
+        const currentRatio = getContrastRatio(nextProps.color || '#F8FAFC', bgHex);
+        if (currentRatio < 4.5) {
+          const nextRatio = getContrastRatio(safeHighContrastFg, bgHex);
+          nextProps.color = safeHighContrastFg;
+          healedCount++;
+          const msg = `Scene ${sceneIdx + 1}: Boosted "${layer.name}" text contrast ${currentRatio.toFixed(1)}:1 → ${nextRatio.toFixed(1)}:1 (WCAG AA)`;
+          auditLog.push(msg);
+          sceneNotes.push(msg);
+        }
       }
 
       // 3. Canvas Text Overflow & Caption Safe-Zone Guard
-      const textLen = (nextProps.text || '').trim().length;
-      const maxRecommendedFont = isPortrait
-        ? textLen > 32
-          ? 44
-          : textLen > 18
-          ? 56
-          : 66
-        : textLen > 42
-        ? 48
-        : textLen > 24
-        ? 62
-        : 76;
+      if (normalizedType === 'editorial-paragraph') {
+        const maxParagraphFont = isPortrait ? 30 : 34;
+        const minParagraphFont = 22;
+        const curSize = Number(nextProps.fontSize) || 26;
+        if (curSize > maxParagraphFont || curSize < minParagraphFont) {
+          nextProps.fontSize = Math.max(minParagraphFont, Math.min(maxParagraphFont, curSize));
+          healedCount++;
+        }
+      } else {
+        const textLen = (nextProps.text || '').trim().length;
+        const maxRecommendedFont = isPortrait
+          ? textLen > 32
+            ? 44
+            : textLen > 18
+            ? 56
+            : 66
+          : textLen > 42
+          ? 48
+          : textLen > 24
+          ? 62
+          : 76;
 
-      if (nextProps.fontSize > maxRecommendedFont) {
-        const oldSize = nextProps.fontSize;
-        nextProps.fontSize = maxRecommendedFont;
-        healedCount++;
-        const msg = `Scene ${sceneIdx + 1}: Scaled "${layer.name}" font ${oldSize}px → ${maxRecommendedFont}px to prevent canvas overflow`;
-        auditLog.push(msg);
-        sceneNotes.push(msg);
+        if (nextProps.fontSize > maxRecommendedFont) {
+          const oldSize = nextProps.fontSize;
+          nextProps.fontSize = maxRecommendedFont;
+          healedCount++;
+          const msg = `Scene ${sceneIdx + 1}: Scaled "${layer.name}" font ${oldSize}px → ${maxRecommendedFont}px to prevent canvas overflow`;
+          auditLog.push(msg);
+          sceneNotes.push(msg);
+        }
       }
 
       // Keep vertical positioning out of the bottom kinetic caption safe zone (y <= 78%)
@@ -156,7 +398,7 @@ export function runDeterministicQaHeal(
       }
 
       // 4. Chart & Counter Math Verification
-      if (layer.type === 'bar-chart') {
+      if (normalizedType === 'bar-chart') {
         const cleanVals = (Array.isArray(nextProps.chartValues) ? nextProps.chartValues : [])
           .map((v) => Number(v))
           .filter((v) => Number.isFinite(v) && v >= 0);
@@ -183,14 +425,63 @@ export function runDeterministicQaHeal(
         }
       }
 
-      if (layer.type === 'counter' && !Number.isFinite(Number(nextProps.counterTarget))) {
+      if (normalizedType === 'counter' && !Number.isFinite(Number(nextProps.counterTarget))) {
         nextProps.counterTarget = 100;
         healedCount++;
         auditLog.push(`Scene ${sceneIdx + 1}: Normalized non-finite counterTarget to 100`);
       }
 
-      // Ensure elements inside freeform-group also inherit RTL/font where Urdu is detected
-      if (Array.isArray(nextProps.elements) && nextProps.elements.length > 0) {
+      // 5. Freeform Vector Integrity: Guarantee zero empty graphic boxes & strip stray math vertex letters on non-math scenes
+      if (normalizedType === 'freeform-group') {
+        const rawElements = Array.isArray(nextProps.elements) ? nextProps.elements : [];
+        let strippedMathLabels = false;
+        const validElements = rawElements
+          .filter((el): el is FreeformElement => Boolean(el && VALID_FREEFORM_KINDS.has(el.kind)))
+          .map((el) => {
+            let updated: FreeformElement = { ...el };
+
+            // Strip math vertex labels (A, B, C, D...) on non-math/non-geometry scenes
+            if (!allowMathLabels && Array.isArray(updated.vertexLabels) && updated.vertexLabels.length > 0) {
+              strippedMathLabels = true;
+              const { vertexLabels: _drop, ...rest } = updated;
+              updated = rest;
+            }
+            if (!allowMathLabels && (updated.parallelTicks || updated.tickMarks)) {
+              const { parallelTicks: _p, tickMarks: _t, ...rest } = updated;
+              updated = rest;
+            }
+
+            if (updated.kind === 'text' && updated.text && updated.color) {
+              const r = getContrastRatio(updated.color, bgHex);
+              if (r < 4.5) {
+                healedCount++;
+                updated = { ...updated, color: safeHighContrastFg };
+              }
+            }
+            return updated;
+          });
+
+        if (strippedMathLabels) {
+          healedCount++;
+          const msg = `Scene ${sceneIdx + 1}: Removed stray geometry vertex labels from non-math layer "${layer.name}"`;
+          auditLog.push(msg);
+          sceneNotes.push(msg);
+        }
+
+        if (validElements.length === 0) {
+          const synthesized = synthesizeFallbackFreeformElements(
+            `${sceneContextText} ${layer.name || ''} ${nextProps.text || ''}`,
+            nextProps.accentColor || '#6366F1'
+          );
+          nextProps.elements = synthesized;
+          healedCount++;
+          const msg = `Scene ${sceneIdx + 1}: Synthesized ${synthesized.length} theme-matched vector primitives for empty graphic layer "${layer.name}"`;
+          auditLog.push(msg);
+          sceneNotes.push(msg);
+        } else {
+          nextProps.elements = validElements;
+        }
+      } else if (Array.isArray(nextProps.elements) && nextProps.elements.length > 0) {
         nextProps.elements = nextProps.elements.map((el) => {
           if (el.kind === 'text' && el.text && el.color) {
             const r = getContrastRatio(el.color, bgHex);
@@ -203,9 +494,10 @@ export function runDeterministicQaHeal(
         });
       }
 
-      // 5. Timing & Curve Sanity
-      const safeStart = Math.max(0, Math.min(dur - 15, Math.round(layer.startFrame ?? 0)));
-      const safeEnd = Math.max(safeStart + 15, Math.min(dur, Math.round(layer.endFrame ?? dur)));
+      // 6. Timing & Curve Sanity
+      const minDur = Math.min(15, dur);
+      const safeStart = Math.max(0, Math.min(dur - minDur, Math.round(layer.startFrame ?? 0)));
+      const safeEnd = Math.max(safeStart + minDur, Math.min(dur, Math.round(layer.endFrame ?? dur)));
       const safePeak = Math.max(
         0.2,
         Math.min(2.5, Number(layer.motionCurve?.targetPeak ?? 1.0))
@@ -213,6 +505,7 @@ export function runDeterministicQaHeal(
 
       return {
         ...layer,
+        type: normalizedType,
         startFrame: safeStart,
         endFrame: safeEnd,
         props: nextProps,
@@ -223,7 +516,7 @@ export function runDeterministicQaHeal(
       };
     });
 
-    // 6. Synchronized Bottom Kinetic Captions
+    // 7. Synchronized Bottom Kinetic Captions
     let captions: SceneCaption[] = Array.isArray(scene.captions)
       ? scene.captions
           .filter((c) => c && typeof c.text === 'string' && c.text.trim().length > 0)
@@ -287,7 +580,7 @@ export function runDeterministicQaHeal(
     }
 
     if (sceneNotes.length === 0) {
-      sceneNotes.push('All WCAG AA contrast, chart math, and safe-area checks passed cleanly');
+      sceneNotes.push('All WCAG AA contrast, vector primitive, chart math, and safe-area checks passed cleanly');
     }
 
     return {
@@ -301,7 +594,7 @@ export function runDeterministicQaHeal(
   });
 
   if (auditLog.length === 0) {
-    auditLog.push('WCAG AA contrast (>= 4.5:1), chart math, and safe-area bounds passed on first pass');
+    auditLog.push('WCAG AA contrast (>= 4.5:1), vector primitives, chart math, and safe-area bounds passed on first pass');
   }
 
   return {

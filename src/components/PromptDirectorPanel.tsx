@@ -165,14 +165,28 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   const [promptText, setPromptText] = useState('');
   const [traceOpen, setTraceOpen] = useState(true);
 
-  // Hybrid Voice Input State (Web Speech API live + Gemini 3.5 Transcribe audio fallback)
+  // Hybrid Voice Input State (Web Speech API live + Gemini Flash audio fallback)
   const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
   const [voiceModeLabel, setVoiceModeLabel] = useState<string | null>(null);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const speechCapturedRef = useRef<boolean>(false);
+
+  // Live elapsed recording timer while mic is active
+  useEffect(() => {
+    if (voiceState !== 'listening') {
+      setRecordingSeconds(0);
+      return;
+    }
+    setRecordingSeconds(0);
+    const id = window.setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [voiceState]);
 
   // Automatically expand Live Agent Activity drawer whenever agents start running
   useEffect(() => {
@@ -575,16 +589,22 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                       </button>
                     </div>
 
-                    {voiceModeLabel && (
-                      <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-300 px-0.5">
-                        {voiceState === 'listening' ? (
-                          <Mic className="w-3 h-3 text-rose-400 shrink-0" />
-                        ) : voiceState === 'transcribing' ? (
-                          <Loader2 className="w-3 h-3 text-[#6366F1] animate-spin shrink-0" />
-                        ) : (
-                          <MicOff className="w-3 h-3 text-[#10B981] shrink-0" />
-                        )}
-                        <span className="truncate">{voiceModeLabel}</span>
+                    {(voiceModeLabel || voiceState === 'listening') && (
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-300 px-1 py-1 rounded bg-[#0B0C10]/80 border border-[#1E212B]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {voiceState === 'listening' ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300 font-semibold shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                              REC {Math.floor(recordingSeconds / 60)}:
+                              {String(recordingSeconds % 60).padStart(2, '0')}
+                            </span>
+                          ) : voiceState === 'transcribing' ? (
+                            <Loader2 className="w-3 h-3 text-[#6366F1] animate-spin shrink-0" />
+                          ) : (
+                            <MicOff className="w-3 h-3 text-[#10B981] shrink-0" />
+                          )}
+                          <span className="truncate">{voiceModeLabel}</span>
+                        </div>
                       </div>
                     )}
 

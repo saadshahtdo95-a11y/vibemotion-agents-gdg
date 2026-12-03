@@ -234,6 +234,15 @@ export function computeLayerBounds(
       }
       break;
     }
+    case 'editorial-paragraph': {
+      const isUrdu = isLayerRtl(layer, `${layer.props.text || ''} ${layer.props.subtext || ''}`);
+      const isPortraitCanvas = canvasHeight > canvasWidth;
+      baseW = (isPortraitCanvas ? 900 : 880) * unit;
+      const bodyLen = (layer.props.subtext || layer.props.text || '').length;
+      const estLines = Math.max(3, Math.min(7, Math.ceil(bodyLen / (isUrdu ? 42 : 52))));
+      baseH = (150 + estLines * (isUrdu ? 56 : 42)) * unit;
+      break;
+    }
     case 'bar-chart': {
       if (layer.props.variant === 'split-comparison') {
         baseW = 780 * unit;
@@ -465,6 +474,9 @@ export function renderSceneAtFrame(
         } else {
           drawKineticText(ctx, layer, state.progress, state.normalizedEased, unit);
         }
+        break;
+      case 'editorial-paragraph':
+        drawEditorialParagraph(ctx, layer, state.progress, state.normalizedEased, unit);
         break;
       case 'bar-chart':
         if (layer.props.variant === 'split-comparison') {
@@ -1996,5 +2008,145 @@ function drawLogoIntro(
       92 * unit + (1 - Math.min(1.15, normEased)) * 16 * unit
     );
   }
+  ctx.restore();
+}
+
+function drawEditorialParagraph(
+  ctx: CanvasRenderingContext2D,
+  layer: MotionLayer,
+  rawProgress: number,
+  normEased: number,
+  unit: number
+) {
+  const accent = layer.props.accentColor || '#6366F1';
+  const textCol = layer.props.color || '#F8FAFC';
+
+  const rawTitle = (layer.props.text || '').trim();
+  const rawBody = (layer.props.subtext || '').trim();
+  const hasSeparateTitle = Boolean(rawTitle && rawBody && rawBody !== rawTitle);
+  const titleText = hasSeparateTitle ? rawTitle : '';
+  const bodyText = hasSeparateTitle ? rawBody : rawTitle || rawBody || 'Editorial Story Card';
+
+  const isUrduBody = isLayerRtl(layer, `${titleText} ${bodyText}`);
+  const isUrduTitle = isUrduText(titleText) || isUrduBody;
+
+  const cardW = 860 * unit;
+  const padX = 48 * unit;
+  const padTop = (isUrduBody ? 46 : 38) * unit;
+  const padBottom = (isUrduBody ? 50 : 38) * unit;
+  const innerW = cardW - padX * 2;
+
+  const baseSize = Math.max(22, Math.min(36, layer.props.fontSize || (isUrduBody ? 28 : 26)));
+  const bodyFontSize = baseSize * unit;
+  const titleFontSize = Math.min(44, Math.max(28, baseSize + 8)) * unit;
+
+  const bodyLineH = bodyFontSize * (isUrduBody ? 1.85 : 1.48);
+  const titleLineH = titleFontSize * (isUrduTitle ? 1.75 : 1.28);
+
+  // Measure and wrap title + multi-line body paragraphs
+  ctx.save();
+  ctx.direction = isUrduTitle ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(700, titleFontSize, isUrduTitle);
+  const titleLines = titleText ? wrapTextLines(ctx, titleText, innerW).slice(0, 2) : [];
+
+  ctx.direction = isUrduBody ? 'rtl' : 'ltr';
+  ctx.font = buildFontString(500, bodyFontSize, isUrduBody);
+  const rawParagraphs = bodyText.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const bodyLines: string[] = [];
+  for (const para of rawParagraphs) {
+    const wrapped = wrapTextLines(ctx, para, innerW);
+    for (const line of wrapped) {
+      if (bodyLines.length < 7) {
+        bodyLines.push(line);
+      }
+    }
+  }
+  ctx.restore();
+
+  const titleBlockH = titleLines.length > 0 ? titleLines.length * titleLineH + 22 * unit : 0;
+  const bodyBlockH = Math.max(1, bodyLines.length) * bodyLineH;
+  const cardH = Math.max(240 * unit, padTop + titleBlockH + bodyBlockH + padBottom);
+
+  const slideOffset = (1 - Math.min(1.1, normEased)) * 28 * unit;
+
+  ctx.save();
+  ctx.translate(0, slideOffset);
+
+  // Translucent dark editorial glass card
+  const bgGrad = ctx.createLinearGradient(-cardW / 2, -cardH / 2, cardW / 2, cardH / 2);
+  bgGrad.addColorStop(0, 'rgba(18, 21, 32, 0.90)');
+  bgGrad.addColorStop(1, 'rgba(11, 13, 21, 0.94)');
+
+  ctx.fillStyle = bgGrad;
+  ctx.strokeStyle = hexToRgba(accent, 0.44);
+  ctx.lineWidth = 1.75 * unit;
+  roundRectPath(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 22 * unit);
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle top accent bar (aligned to reading side: right for RTL Urdu, left for LTR English)
+  const barW = 96 * unit;
+  const barH = 4 * unit;
+  const barX = isUrduBody ? cardW / 2 - padX - barW : -cardW / 2 + padX;
+  const barY = -cardH / 2 + 20 * unit;
+  ctx.fillStyle = accent;
+  roundRectPath(ctx, barX, barY, barW, barH, 2 * unit);
+  ctx.fill();
+
+  const textAnchorX = isUrduBody ? cardW / 2 - padX : -cardW / 2 + padX;
+  let cursorY = -cardH / 2 + padTop + 8 * unit;
+
+  // Draw Heading
+  if (titleLines.length > 0) {
+    ctx.save();
+    ctx.direction = isUrduTitle ? 'rtl' : 'ltr';
+    ctx.textAlign = isUrduBody ? 'right' : 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = buildFontString(700, titleFontSize, isUrduTitle);
+    ctx.fillStyle = textCol;
+    const titleAlpha = Math.min(1, rawProgress * 3.5);
+    ctx.globalAlpha *= titleAlpha;
+
+    titleLines.forEach((line, idx) => {
+      const ly = cursorY + idx * titleLineH + titleLineH * 0.48;
+      ctx.fillText(line, textAnchorX, ly, innerW);
+    });
+    ctx.restore();
+
+    cursorY += titleLines.length * titleLineH + 10 * unit;
+
+    // Subtle divider hairline
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.lineWidth = 1 * unit;
+    ctx.beginPath();
+    ctx.moveTo(-cardW / 2 + padX, cursorY);
+    ctx.lineTo(cardW / 2 - padX, cursorY);
+    ctx.stroke();
+    ctx.restore();
+
+    cursorY += 16 * unit;
+  }
+
+  // Draw Body Paragraph Lines with gentle staggered entrance
+  ctx.save();
+  ctx.direction = isUrduBody ? 'rtl' : 'ltr';
+  ctx.textAlign = isUrduBody ? 'right' : 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = buildFontString(500, bodyFontSize, isUrduBody);
+
+  bodyLines.forEach((line, idx) => {
+    const lineStart = 0.08 + idx * 0.07;
+    const lineT = Math.max(0, Math.min(1, (rawProgress - lineStart) / 0.25));
+    const lineY = cursorY + idx * bodyLineH + bodyLineH * 0.5 + (1 - lineT) * 10 * unit;
+
+    ctx.save();
+    ctx.globalAlpha *= Math.max(0.01, lineT);
+    ctx.fillStyle = textCol === '#090A0F' ? '#E2E8F0' : hexToRgba(textCol, 0.92);
+    ctx.fillText(line, textAnchorX, lineY, innerW);
+    ctx.restore();
+  });
+  ctx.restore();
+
   ctx.restore();
 }

@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { FullscreenPreviewModal } from './components/FullscreenPreviewModal';
 import { InspectorAndGraphPanel } from './components/InspectorAndGraphPanel';
 import { InteractiveCanvasViewport } from './components/InteractiveCanvasViewport';
 import { MultiSceneTimeline } from './components/MultiSceneTimeline';
@@ -16,6 +17,7 @@ import {
   TeamMultiplayerModal,
 } from './components/StudioModals';
 import { TopHeaderBar } from './components/TopHeaderBar';
+import { WelcomeAuthModal } from './components/WelcomeAuthModal';
 import {
   INITIAL_BRAND_KIT,
   INITIAL_COLLABORATORS,
@@ -70,6 +72,7 @@ import {
 
 const VALID_TYPES: LayerType[] = [
   'kinetic-text',
+  'editorial-paragraph',
   'bar-chart',
   'chat-bubbles',
   'counter',
@@ -77,6 +80,8 @@ const VALID_TYPES: LayerType[] = [
   'logo-intro',
   'freeform-group',
 ];
+
+const WELCOME_DISMISSED_STORAGE_KEY = 'vibemotion_welcome_dismissed_v1';
 
 const VALID_PRESETS: MotionPreset[] = [
   'spring',
@@ -138,8 +143,11 @@ function sanitizeElements(raw: unknown): FreeformElement[] | undefined {
 }
 
 function sanitizeLayer(raw: Partial<MotionLayer>, maxFrames = 150): MotionLayer {
-  const safeType: LayerType = VALID_TYPES.includes(raw.type as LayerType)
-    ? (raw.type as LayerType)
+  const rawTypeStr = raw.type as string | undefined;
+  const normalizedRawType =
+    rawTypeStr === 'story-card' ? 'editorial-paragraph' : (raw.type as LayerType);
+  const safeType: LayerType = VALID_TYPES.includes(normalizedRawType)
+    ? normalizedRawType
     : Array.isArray(raw.props?.elements) && raw.props!.elements.length > 0
     ? 'freeform-group'
     : 'kinetic-text';
@@ -221,7 +229,7 @@ function sanitizeLayer(raw: Partial<MotionLayer>, maxFrames = 150): MotionLayer 
 }
 
 function sanitizeScene(raw: Partial<MotionScene>): MotionScene {
-  const dur = Math.max(60, Math.min(600, Math.round(raw.durationInFrames || 150)));
+  const dur = Math.max(30, Math.min(900, Math.round(raw.durationInFrames || 150)));
   const rawLayers = Array.isArray(raw.layers) && raw.layers.length > 0 ? raw.layers : [];
   const layers =
     rawLayers.length > 0
@@ -401,14 +409,41 @@ export default function App() {
   const [isEngineModalOpen, setIsEngineModalOpen] = useState(false);
   const [isTeamModalOpen, setIsTeamModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isFullscreenPreviewOpen, setIsFullscreenPreviewOpen] = useState(false);
+  const [isWelcomeModalOpen, setIsWelcomeModalOpen] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(WELCOME_DISMISSED_STORAGE_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
 
   // Team & Brand Kit state
   const [collaborators, setCollaborators] = useState<Collaborator[]>(INITIAL_COLLABORATORS);
   const [brandKit, setBrandKit] = useState<BrandKit>(INITIAL_BRAND_KIT);
 
+  const handleDismissWelcomeGuest = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(WELCOME_DISMISSED_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+    setIsWelcomeModalOpen(false);
+  }, []);
+
   // Subscribe to Firebase Google Auth state
   useEffect(() => {
-    const unsub = subscribeToAuth((u) => setAuthUser(u));
+    const unsub = subscribeToAuth((u) => {
+      setAuthUser(u);
+      if (u) {
+        try {
+          window.sessionStorage.setItem(WELCOME_DISMISSED_STORAGE_KEY, '1');
+        } catch {
+          // ignore
+        }
+        setIsWelcomeModalOpen(false);
+      }
+    });
     return () => unsub();
   }, []);
 
@@ -1856,6 +1891,8 @@ export default function App() {
         onToggleFocusMode={handleToggleFocusMode}
         isInspectorOpen={isInspectorOpen}
         onToggleInspector={() => setIsInspectorOpen((v) => !v)}
+        authUser={authUser}
+        onOpenAuthModal={() => setIsWelcomeModalOpen(true)}
       />
 
       {/* Middle Pro Studio Workspace: 48px Icon Rail + Collapsible Drawers + Expanding Canvas */}
@@ -1919,6 +1956,7 @@ export default function App() {
           onUpdateSceneCrop={handleUpdateSceneCrop}
           showCaptions={showCaptions}
           onToggleCaptions={() => setShowCaptions((c) => !c)}
+          onOpenFullscreenPreview={() => setIsFullscreenPreviewOpen(true)}
         />
 
         {/* Right Collapsible Inspector & 0-250% Motion Graph Panel */}
@@ -2075,6 +2113,41 @@ export default function App() {
         onSaveCurrent={handleSaveToCloud}
         onLoadProject={handleLoadCloudProject}
         onDeleteProject={handleDeleteCloudProject}
+      />
+
+      {/* Fullscreen Cinema Preview Modal */}
+      <FullscreenPreviewModal
+        isOpen={isFullscreenPreviewOpen}
+        onClose={() => setIsFullscreenPreviewOpen(false)}
+        scenes={scenes}
+        activeSceneIndex={activeSceneIndex}
+        currentFrame={currentFrame}
+        aspectRatio={aspectRatio}
+        isPlaying={isPlaying}
+        onTogglePlay={() => setIsPlaying((p) => !p)}
+        onScrubGlobalFrame={handleScrubGlobalFrame}
+        onRestart={() => {
+          handleScrubGlobalFrame(0);
+          setIsPlaying(true);
+        }}
+        showCaptions={showCaptions}
+        onToggleCaptions={() => setShowCaptions((c) => !c)}
+      />
+
+      {/* Welcome / Google Sign-In Modal with One-Click Judge Bypass */}
+      <WelcomeAuthModal
+        isOpen={isWelcomeModalOpen}
+        authUser={authUser}
+        onContinueGuest={handleDismissWelcomeGuest}
+        onSignInGoogle={async () => {
+          await signInWithGoogle();
+          await refreshSavedProjects();
+          handleDismissWelcomeGuest();
+        }}
+        onSignOutGoogle={async () => {
+          await signOutGoogle();
+          await refreshSavedProjects();
+        }}
       />
     </div>
   );

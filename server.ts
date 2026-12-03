@@ -514,7 +514,7 @@ const LAYER_SCHEMA = {
     type: {
       type: Type.STRING,
       description:
-        'One of: freeform-group, kinetic-text, bar-chart, chat-bubbles, counter, saas-card, logo-intro',
+        'One of: freeform-group, kinetic-text, editorial-paragraph, bar-chart, chat-bubbles, counter, saas-card, logo-intro',
     },
     startFrame: { type: Type.INTEGER },
     endFrame: { type: Type.INTEGER },
@@ -621,7 +621,7 @@ const MULTI_SCENE_BUNDLE_SCHEMA = {
     scenes: {
       type: Type.ARRAY,
       items: SCENE_SCHEMA,
-      description: 'Array of 2 to 3 complete deterministic 30 FPS MotionScene objects',
+      description: 'Array of complete deterministic 30 FPS MotionScene objects matching the exact requested scene count',
     },
     architectureNotes: {
       type: Type.ARRAY,
@@ -695,9 +695,77 @@ const QA_CAPTIONS_SCHEMA = {
 
 const SYSTEM_DIRECTOR_PROMPT = `You are VibeMotion Studio's Senior 2D Procedural Motion Graphics Director.
 You invent bespoke 2D vector compositions in Structured JSON format.
-Use "freeform-group" with atomic vector & diagram primitives (polygon with exact vertex points & vertexLabels, rect, line/arrow with x2/y2 + parallelTicks + tickMarks + midpoint text, arc with arcCount + angle text + fillOpacity wedge, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) and multi-step keyframes (including drawProgress 0..1 for stroke animation), plus accurate "bar-chart", "counter", "kinetic-text", "chat-bubbles", "saas-card", or "logo-intro" layers whenever relevant.
+Supported layer types:
+- "freeform-group": bespoke 2D vector artwork using atomic primitives (polygon, rect, line, arrow, arc, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) with multi-step keyframes. NEVER emit a "freeform-group" with an empty elements array — always include 3 to 7 valid primitives!
+- "editorial-paragraph": refined translucent multi-line story/explainer card (props.text = concise card heading, props.subtext = detailed 3–5 sentence informative paragraph). Use this whenever the user asks to explain, describe, tell history, or write a paragraph!
+- "kinetic-text", "bar-chart", "counter", "chat-bubbles", "saas-card", "logo-intro".
+STRICT GEOMETRY LABEL RULE: NEVER include vertexLabels ("A","B","C","D","E"), parallelTicks, or tickMarks on non-math scenes (such as history, culture, landmarks, or business reels). ONLY include math vertex labels when the user explicitly requests a geometry or math proof.
 Never write debug phrases like "Deterministic 30 FPS Code-Driven Motion".
 Valid motionCurve.preset values ONLY: "spring", "easeOutExpo", "overshoot", "slowInFastOut", "linear".`;
+
+interface UserSceneConstraints {
+  sceneCount: number | null;
+  durationSeconds: number | null;
+  durationInFrames: number | null;
+  isParagraphRequest: boolean;
+}
+
+function parseUserSceneConstraints(prompt: string): UserSceneConstraints {
+  const lower = prompt.toLowerCase();
+
+  let sceneCount: number | null = null;
+  if (
+    /\b(single|one|a\s+single|just\s+one|only\s+one|1)\s*(?:-\s*|\s+)(?:\d+(?:\.\d+)?\s*(?:-\s*|\s*)?(?:seconds?|secs?|sec|s)\s+)?scene\b/i.test(
+      prompt
+    ) ||
+    /\b1\s*-?\s*scene\b/i.test(lower) ||
+    /ایک\s+سین/.test(prompt)
+  ) {
+    sceneCount = 1;
+  } else {
+    const wordMap: Record<string, number> = {
+      one: 1,
+      two: 2,
+      three: 3,
+      four: 4,
+      five: 5,
+      six: 6,
+    };
+    const wordMatch = lower.match(/\b(one|two|three|four|five|six)\s*-?\s*scenes?\b/);
+    const numMatch = lower.match(/\b([1-6])\s*-?\s*scenes?\b/);
+    if (numMatch) {
+      sceneCount = parseInt(numMatch[1], 10);
+    } else if (wordMatch) {
+      sceneCount = wordMap[wordMatch[1]] ?? null;
+    }
+  }
+
+  let durationSeconds: number | null = null;
+  const durMatch = lower.match(
+    /\b(\d+(?:\.\d+)?)\s*(?:-|\s)?(?:seconds?|secs?|sec|s)\b(?:\s*(?:scene|clip|video|reel|long|duration|each))?/i
+  );
+  if (durMatch) {
+    const parsed = parseFloat(durMatch[1]);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 30) {
+      durationSeconds = parsed;
+    }
+  }
+
+  const durationInFrames =
+    durationSeconds !== null ? Math.max(30, Math.min(900, Math.round(durationSeconds * 30))) : null;
+
+  const isParagraphRequest =
+    /\b(explain|explaining|explanation|describe|describing|paragraph|history|historical|story|tell\s+me\s+about|overview|biography|summary|write\s+about|details?\s+about|landmark|heritage|documentary|culture|essay)\b|تاریخ|تفصیل|پیراگراف|کہانی|معلومات/i.test(
+      prompt
+    );
+
+  return {
+    sceneCount,
+    durationSeconds,
+    durationInFrames,
+    isParagraphRequest,
+  };
+}
 
 function stripJsonFences(rawText: string): unknown {
   const cleaned = rawText
@@ -716,19 +784,20 @@ function stripJsonFences(rawText: string): unknown {
 
 function getLanguageDirective(languageMode: LanguageMode): string {
   if (languageMode === 'ur-rtl') {
-    return `LANGUAGE MODE: URDU NASTALIQ RTL ("ur-rtl").
-- Write headlines, subtext, and kinetic captions in crisp, authentic, commercial Urdu script (اردو نستعلیق).
-- If the user wrote Roman Urdu (e.g., "Islamabad mein behtareen BBQ deal") or English, translate & adapt it naturally into persuasive Urdu Nastaliq script.
-- Set textDirection: "rtl" and fontFamily: "urdu" on Urdu text layers, and direction: "rtl" on captions.
-- Keep numbers/discounts clear (e.g. 60%, Rs. 2,499).`;
+    return `LANGUAGE MODE: NATURAL PAKISTANI URDU NASTALIQ RTL ("ur-rtl").
+- Write ALL headlines, editorial paragraphs, subtext, and kinetic captions in natural, grammatically accurate, idiomatic Pakistani Urdu (فصیح اور بامحاورہ اردو) — NEVER awkward literal word-for-word English translations!
+- Use authentic Pakistani Urdu phrasing, proper gender/verb agreement (مذکر/مؤنث اور فعل کی درست مطابقت), and dignified cultural or commercial tone.
+- If the user wrote Roman Urdu or English, adapt it fluidly into idiomatic Urdu Nastaliq script.
+- Set textDirection: "rtl" and fontFamily: "urdu" on EVERY Urdu text layer, and direction: "rtl" on captions.
+- Keep numerals/prices crisp (e.g. 60%, Rs. 2,499, 1673).`;
   }
   if (languageMode === 'bilingual') {
-    return `LANGUAGE MODE: BILINGUAL URDU + ENGLISH ("bilingual").
-- Craft high-impact Pakistani SME / creator reels pairing authentic Urdu Nastaliq primary headlines (with textDirection: "rtl", fontFamily: "urdu") alongside crisp English subtext, price callouts, or data charts.
+    return `LANGUAGE MODE: BILINGUAL PAKISTANI URDU + ENGLISH ("bilingual").
+- Pair natural, grammatically accurate, idiomatic Pakistani Urdu (فصیح اور بامحاورہ اردو — never robotic literal translation) primary headlines or narrative copy (textDirection: "rtl", fontFamily: "urdu") alongside crisp English subtext, dates, metrics, or callouts.
 - Include bilingual or Urdu/English caption cues so both Urdu and English viewers can follow effortlessly.`;
   }
   return `LANGUAGE MODE: ENGLISH ("en").
-- Write sharp, punchy modern English motion copy with textDirection: "ltr" and fontFamily: "sans".`;
+- Write sharp, authoritative, well-crafted modern English copy with textDirection: "ltr" and fontFamily: "sans".`;
 }
 
 function getProviderLabel(cfg: ProviderRequestConfig): string {
@@ -1001,7 +1070,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Server-side Gemini Audio Transcription fallback (gemini-3.5-transcribe)
+  // Server-side Gemini Multimodal Audio Transcription (gemini-3.5-flash-lite -> gemini-3.6-flash)
   app.post('/api/audio/transcribe', async (req: Request, res: Response) => {
     try {
       const {
@@ -1028,16 +1097,26 @@ async function startServer() {
       const effectiveCustomKey =
         effectiveProvider === 'byok-gemini' ? customApiKey.trim() : '';
 
+      const rawMime = (mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const safeMime =
+        rawMime === 'audio/mp4' ||
+        rawMime === 'audio/wav' ||
+        rawMime === 'audio/webm' ||
+        rawMime === 'audio/ogg' ||
+        rawMime === 'audio/mpeg'
+          ? rawMime
+          : 'audio/webm';
+
       const promptHint =
         languageMode === 'ur-rtl'
-          ? 'Transcribe this spoken audio accurately into Urdu script (اردو). Return only the clean transcription text without extra commentary.'
+          ? 'Transcribe this spoken audio accurately into clean, natural Pakistani Urdu script (اردو) suitable as a motion-graphics prompt. Return ONLY the exact transcribed text with zero commentary, quotes, or prefixes.'
           : languageMode === 'bilingual'
-          ? 'Transcribe this spoken audio accurately. It may contain English, Urdu, or Roman Urdu mixed together. Preserve Urdu phrases clearly and return only the clean transcription text.'
-          : 'Transcribe this spoken audio accurately into clean English text. Return only the transcription.';
+          ? 'Transcribe this spoken audio accurately. It may contain English, Urdu, or Roman Urdu mixed together. Preserve Urdu and English words cleanly as a studio prompt. Return ONLY the transcription text with zero commentary or explanations.'
+          : 'Transcribe this spoken audio accurately into clean English prompt text (preserving any Urdu/Roman Urdu names naturally). Return ONLY the transcription text with zero commentary, quotes, or prefixes.';
 
       const audioPart = {
         inlineData: {
-          mimeType: mimeType.split(';')[0] || 'audio/webm',
+          mimeType: safeMime,
           data: audioBase64,
         },
       };
@@ -1045,14 +1124,18 @@ async function startServer() {
       const { result: transcript, runtimeBackend, modelUsed } = await runGeminiWithVertexFallback({
         provider: effectiveProvider,
         customApiKey: effectiveCustomKey,
-        models: ['gemini-3.5-transcribe'],
+        models: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+        timeoutMs: 30000,
         execute: async (ai, model, signal) => {
           const response = await ai.models.generateContent({
             model,
-            contents: { parts: [audioPart, { text: promptHint }] },
-            config: { abortSignal: signal },
+            contents: [{ role: 'user', parts: [audioPart, { text: promptHint }] }],
+            config: {
+              maxOutputTokens: 512,
+              abortSignal: signal,
+            },
           });
-          return (response.text || '').trim();
+          return (response.text || '').trim().replace(/^["']|["']$/g, '');
         },
       });
 
@@ -1135,6 +1218,7 @@ async function startServer() {
         : GEMINI_FALLBACK_MODELS[0];
     const isEdit = promptMode === 'edit-layer' && Boolean(selectedLayer);
     const langDirective = getLanguageDirective(languageMode);
+    const userConstraints = parseUserSceneConstraints(prompt);
 
     const trace: AgentStepTrace[] = [
       {
@@ -1190,28 +1274,52 @@ async function startServer() {
       // AGENT 1: Creative Director Agent
       // ================================================================
       const t1 = Date.now();
+      const targetSceneCountDesc = userConstraints.sceneCount
+        ? `EXACTLY ${userConstraints.sceneCount} scene${userConstraints.sceneCount > 1 ? 's' : ''}`
+        : '2 to 3 scenes';
+      const targetDurationDesc = userConstraints.durationInFrames
+        ? `EXACTLY ${userConstraints.durationSeconds}s (${userConstraints.durationInFrames} frames at 30 FPS)`
+        : '5.0s (150 frames at 30 FPS) by default';
+
       trace[0] = {
         ...trace[0],
         status: 'running',
         summary: isEdit
           ? 'Analyzing selected layer edit intent & motion direction...'
-          : `Designing 2–3 scene ${aspectRatio} storyboard (${languageMode})...`,
+          : `Designing ${targetSceneCountDesc} (${aspectRatio}, ${languageMode})...`,
         decisions: [],
       };
       emitTrace();
 
       const directorSystem = `You are Agent 1 (Creative Director) of VibeMotion Studio.
-Convert the user's raw prompt (which may be English, Urdu, Roman Urdu, or voice-transcribed) into a tight, agency-grade 2 to 3 scene storyboard plan for a 30 FPS 2D motion graphics video (${aspectRatio} aspect ratio).
+Convert the user's raw prompt (which may be English, Urdu, Roman Urdu, or voice-transcribed) into a tight, agency-grade storyboard plan for a 30 FPS 2D motion graphics video (${aspectRatio} aspect ratio).
 ${langDirective}
-Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1 is an attention-grabbing hook, Scene 2 showcases concrete proof/offer/chart/product highlights, and Scene 3 (when helpful) delivers a crisp call-to-action.`;
+STRICT SCENE COUNT & DURATION RULES:
+- Scene Count: Generate ${targetSceneCountDesc}. ${
+        userConstraints.sceneCount
+          ? `DO NOT add extra scenes — storyboardScenes MUST have length ${userConstraints.sceneCount}.`
+          : 'Default to 2–3 cohesive scenes when the user did not specify a count.'
+      }
+- Scene Duration: Set durationInFrames to ${targetDurationDesc}.
+${
+  userConstraints.isParagraphRequest
+    ? `- PARAGRAPH / EXPLAINER MANDATE: The user asked for an explanation, history, or detailed description. Write a rich, informative, well-structured 3–5 sentence paragraph inside each scene's "subtext" field (NOT a 4-word tagline!) paired with a crisp "headline".`
+    : '- Make Scene 1 an attention-grabbing hook, Scene 2 concrete proof/offer/chart/product highlights, and Scene 3 (if present) a crisp call-to-action.'
+}`;
 
       const directorPrompt = isEdit
         ? `User wants to modify an existing layer:\nCurrent Layer: ${JSON.stringify(
             selectedLayer
           )}\nInstruction: "${prompt}"\nReturn a 1-scene storyboard describing the exact upgraded headline, subtext, visual direction, and palette.`
-        : `Brief: "${prompt}"\nAspect Ratio: ${aspectRatio}\nOptional Brand Kit hint: Primary ${
+        : `Brief: "${prompt}"\nAspect Ratio: ${aspectRatio}\nRequired Scene Count: ${
+            userConstraints.sceneCount ?? '2 to 3 (default)'
+          }\nRequired Duration Per Scene: ${
+            userConstraints.durationInFrames
+              ? `${userConstraints.durationInFrames} frames (${userConstraints.durationSeconds}s)`
+              : '150 frames (5.0s default)'
+          }\nOptional Brand Kit hint: Primary ${
             brandKit?.primaryColor || '#6366F1'
-          }, Accent ${brandKit?.accentColor || '#10B981'}.\nPlan a cohesive 2 to 3 scene storyboard with vivid headlines, subtext, data/metric highlights if relevant, and kinetic captions.`;
+          }, Accent ${brandKit?.accentColor || '#10B981'}.\nPlan the storyboard with vivid headlines, detailed subtext/paragraphs where requested, data/metric highlights if relevant, and kinetic captions.`;
 
       const directorResult = await callStructuredLLM({
         cfg,
@@ -1242,9 +1350,17 @@ Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1
         }>;
       };
 
-      const plannedScenes = Array.isArray(storyboard.storyboardScenes)
-        ? storyboard.storyboardScenes.slice(0, 3)
+      const maxAllowedScenes = userConstraints.sceneCount ?? 3;
+      const rawPlanned = Array.isArray(storyboard.storyboardScenes)
+        ? storyboard.storyboardScenes.slice(0, maxAllowedScenes)
         : [];
+      const plannedScenes = rawPlanned.map((sc) => ({
+        ...sc,
+        durationInFrames:
+          userConstraints.durationInFrames ??
+          Math.max(60, Math.min(600, Math.round(Number(sc.durationInFrames) || 150))),
+      }));
+      const effectiveTargetCount = userConstraints.sceneCount ?? Math.max(1, plannedScenes.length || 2);
       const totalPlannedSec = (
         plannedScenes.reduce((s, sc) => s + (Number(sc.durationInFrames) || 150), 0) / 30
       ).toFixed(1);
@@ -1255,11 +1371,15 @@ Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1
         durationMs: Date.now() - t1,
         summary:
           storyboard.narrativeSummary ||
-          `Planned ${plannedScenes.length || 2} scenes (${totalPlannedSec}s at 30 FPS)`,
+          `Planned ${plannedScenes.length || effectiveTargetCount} scene${
+            (plannedScenes.length || effectiveTargetCount) > 1 ? 's' : ''
+          } (${totalPlannedSec}s at 30 FPS)`,
         decisions: [
           ...directorResult.failoverNotes,
           ...(Array.isArray(storyboard.decisions) ? storyboard.decisions.slice(0, 3) : []),
-          `Storyboard: ${plannedScenes.length || 2} scenes · ${totalPlannedSec}s · ${aspectRatio}`,
+          `Storyboard: ${plannedScenes.length || effectiveTargetCount} scene${
+            (plannedScenes.length || effectiveTargetCount) > 1 ? 's' : ''
+          } · ${totalPlannedSec}s · ${aspectRatio}`,
         ].slice(0, 5),
       };
       emitTrace();
@@ -1273,7 +1393,9 @@ Keep each scene duration between 120 and 180 frames (4s–6s). Make sure Scene 1
         status: 'running',
         summary: isEdit
           ? 'Synthesizing updated vector layer & motion curve...'
-          : `Synthesizing ${plannedScenes.length || 2} bespoke 2D vector scenes & 0–250% keyframes...`,
+          : `Synthesizing ${effectiveTargetCount} bespoke 2D vector scene${
+              effectiveTargetCount > 1 ? 's' : ''
+            } & 0–250% keyframes...`,
         decisions: [],
       };
       emitTrace();
@@ -1283,19 +1405,20 @@ ${SYSTEM_DIRECTOR_PROMPT}
 ${langDirective}
 CRITICAL DESIGN RULES:
 1. Build bespoke, non-generic 2D vector compositions with clean matte backgrounds (#0B0C10, #12141B, or subtle dark gradients).
-2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual stage PLUS a crisp foreground "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card" layer.
-3. FOR EDUCATIONAL, MATH, GEOMETRY, SCIENCE, OR ARCHITECTURE PROMPTS (e.g. parallelograms, Pythagorean theorem proof, triangles, circles, physics vectors, flowcharts, system diagrams):
-   - Construct crisp, mathematically accurate vector diagrams inside "freeform-group" using:
-     * "polygon" with exact vertex "points: [{x,y}, ...]", "vertexLabels: [\"A\", \"B\", \"C\", \"D\"]", "fillOpacity: 0.16", and animated "drawProgress" keyframes (0 -> 1).
-     * For PARALLELOGRAMS specifically: place 4 vertices e.g. A(-200, 95), B(120, 95), C(200, -95), D(-120, -95) with vertexLabels ["A", "B", "C", "D"]; overlay animated opposite parallel "line" segments with "parallelTicks: 1" & "tickMarks: 1" (AB ∥ DC in emerald #10B981) and "parallelTicks: 2" & "tickMarks: 2" (AD ∥ BC in sky #38BDF8) with crisp side labels in "text"; add equal opposite angle "arc" markers at opposite vertices (e.g. vertices A & C with "arcCount: 1", "fillOpacity: 0.25", "text: \"α\"", and vertices B & D with "arcCount: 2", "fillOpacity: 0.25", "text: \"β\""); add dashed diagonal "line" guides ("dashed: true", animated "drawProgress" 0 -> 1) connecting A→C and B→D with a glowing midpoint intersection "circle"; and place clean Urdu/English "math-badge" callouts (e.g. "AB ∥ DC · AD ∥ BC" or "متوازی الاضلاع · ∠A = ∠C").
-     * For PYTHAGOREAN THEOREM or TRIANGLES: use exact right-triangle "polygon" with "vertexLabels", growing "rect" squares (a², b², c² with fillOpacity 0.25), and "math-badge" equations ("a² + b² = c²").
-     * "arrow" and "line" with x2/y2 endpoints, optional dashed: true, parallelTicks, tickMarks, midpoint "text" label, and drawProgress keyframes.
-     * "arc" for labeled angle markers ("arcCount", "startAngle", "endAngle", "fillOpacity", "text") and "math-badge" for formulas/bilingual callouts.
-   - Do NOT substitute generic promo text, Urdu shop offers, or random starbursts when a math/science diagram or explainer is requested!
-4. For any numeric stats, discounts, ratings, or growth metrics mentioned in the storyboard, synthesize a genuine "bar-chart" or "counter" layer with accurate numbers matching the brief.
-5. Keep text vertically within y: 18..72 so it never collides with bottom kinetic captions.
-6. For Urdu text, ALWAYS set props.textDirection = "rtl" and props.fontFamily = "urdu".
-7. Use expressive motionCurve presets ("spring", "overshoot", "easeOutExpo") with targetPeak between 1.0 and 1.2 for crisp kinetic motion.`;
+2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual backdrop (ALWAYS containing 3 to 7 valid atomic elements — NEVER an empty elements array!) PLUS a crisp foreground layer ("editorial-paragraph", "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card").
+3. MULTI-LINE PARAGRAPH / EXPLAINER RULE:
+   - Whenever the user asks to explain, describe, tell history, or write a paragraph (e.g., history of Lahore's Badshahi Mosque, biographies, cultural stories, educational explainers), YOU MUST include an "editorial-paragraph" layer where props.text is the crisp card heading and props.subtext is a rich, informative 3–5 sentence paragraph (40–90 words) — NEVER replace it with a tiny 4-word headline!
+   - Pair the "editorial-paragraph" layer (y: 52, fontSize: 26) with a subtle thematic "freeform-group" background stage behind it (rings, architectural arches/lines, subtle grid, particles — NO math vertex letters!).
+4. FOR EXPLICIT MATH OR GEOMETRY PROOFS ONLY (e.g. parallelograms, Pythagorean theorem proof, triangles, circles, physics vectors):
+   - Construct mathematically accurate vector diagrams inside "freeform-group" using "polygon" with exact vertex "points", "vertexLabels", "line"/"arrow" with parallelTicks/tickMarks, "arc" angle markers, and "math-badge" formulas.
+   - FOR ALL NON-MATH SCENES (history, landmarks, culture, business, promos, SaaS): STRICTLY FORBIDDEN to use vertexLabels ("A","B","C","D","E"), parallelTicks, or tickMarks!
+5. For any numeric stats, discounts, ratings, or growth metrics mentioned in the storyboard, synthesize a genuine "bar-chart" or "counter" layer with accurate numbers matching the brief.
+6. Keep foreground content vertically within y: 20..72 so it never collides with bottom kinetic captions.
+7. For Urdu text, ALWAYS set props.textDirection = "rtl" and props.fontFamily = "urdu" and write natural, idiomatic Pakistani Urdu (فصیح اور بامحاورہ اردو).
+8. Use expressive motionCurve presets ("spring", "overshoot", "easeOutExpo") with targetPeak between 1.0 and 1.18 for crisp kinetic motion.
+9. STRICTLY OBEY THE EXACT SCENE COUNT (${effectiveTargetCount}) AND EXACT durationInFrames (${
+        userConstraints.durationInFrames ?? 'from storyboard'
+      })!`;
 
       if (isEdit && selectedLayer) {
         const architectPrompt = `Update this selected MotionLayer based on Agent 1's creative direction:\nSelected Layer:\n${JSON.stringify(
@@ -1344,11 +1467,11 @@ CRITICAL DESIGN RULES:
         const tempScene: MotionScene = {
           id: 'edit-audit',
           title: 'Edit Audit',
-          durationInFrames: Math.max(150, editedLayer.endFrame || 150),
+          durationInFrames: Math.max(90, editedLayer.endFrame || 150),
           backgroundColor: brandKit?.surfaceColor || '#090A0F',
           layers: [editedLayer],
         };
-        const healed = runDeterministicQaHeal([tempScene], languageMode, aspectRatio);
+        const healed = runDeterministicQaHeal([tempScene], languageMode, aspectRatio, prompt);
         const finalLayer = healed.scenes[0].layers[0];
         finalLayer.id = selectedLayer.id;
 
@@ -1376,20 +1499,23 @@ CRITICAL DESIGN RULES:
         return;
       }
 
-      const architectPrompt = `Synthesize a complete multi-scene MotionScene array (${Math.max(
-        2,
-        plannedScenes.length || 2
-      )} scenes) implementing Agent 1's storyboard below:\n${JSON.stringify(
-        storyboard
-      )}\nAspect Ratio: ${aspectRatio}\nOriginal User Prompt: "${prompt}"`;
+      const architectPrompt = `Synthesize a complete MotionScene array with EXACTLY ${effectiveTargetCount} scene${
+        effectiveTargetCount > 1 ? 's' : ''
+      }${
+        userConstraints.durationInFrames
+          ? ` (each EXACTLY ${userConstraints.durationInFrames} frames / ${userConstraints.durationSeconds}s)`
+          : ''
+      } implementing Agent 1's storyboard below:\n${JSON.stringify({
+        ...storyboard,
+        storyboardScenes: plannedScenes,
+      })}\nAspect Ratio: ${aspectRatio}\nOriginal User Prompt: "${prompt}"`;
 
       const archResult = await callStructuredLLM({
         cfg,
         systemInstruction: architectSystem,
         userPrompt: architectPrompt,
         geminiSchema: MULTI_SCENE_BUNDLE_SCHEMA,
-        fallbackJsonHint:
-          'Return JSON: { scenes: [2 to 3 complete MotionScene objects with layers and backgroundGradient], architectureNotes: ["..."] }.',
+        fallbackJsonHint: `Return JSON: { scenes: [EXACTLY ${effectiveTargetCount} complete MotionScene object(s) with layers and backgroundGradient], architectureNotes: ["..."] }.`,
         onFailover: createFailoverHandler(1),
       });
       activeRuntimeBackend = archResult.runtimeBackend;
@@ -1399,7 +1525,36 @@ CRITICAL DESIGN RULES:
         architectureNotes?: string[];
       };
 
-      const rawScenes = Array.isArray(archBundle.scenes) ? archBundle.scenes : [];
+      let rawScenes = Array.isArray(archBundle.scenes) ? archBundle.scenes : [];
+
+      // Strictly enforce user-requested scene count and exact durationInFrames
+      if (userConstraints.sceneCount !== null && rawScenes.length > userConstraints.sceneCount) {
+        rawScenes = rawScenes.slice(0, userConstraints.sceneCount);
+      }
+      if (userConstraints.durationInFrames !== null) {
+        const exactDur = userConstraints.durationInFrames;
+        rawScenes = rawScenes.map((sc) => ({
+          ...sc,
+          durationInFrames: exactDur,
+          layers: (sc.layers || []).map((layer) => {
+            const origDur = Math.max(1, sc.durationInFrames || exactDur);
+            const scaledStart = Math.max(
+              0,
+              Math.min(exactDur - 15, Math.round(((layer.startFrame || 0) / origDur) * exactDur))
+            );
+            const scaledEnd = Math.max(
+              scaledStart + Math.min(15, exactDur),
+              Math.min(exactDur, Math.round(((layer.endFrame || origDur) / origDur) * exactDur))
+            );
+            return {
+              ...layer,
+              startFrame: scaledStart,
+              endFrame: scaledEnd,
+            };
+          }),
+        }));
+      }
+
       const totalLayers = rawScenes.reduce((sum, s) => sum + (s.layers?.length || 0), 0);
       const totalElements = rawScenes.reduce(
         (sum, s) =>
@@ -1412,13 +1567,17 @@ CRITICAL DESIGN RULES:
         ...trace[1],
         status: 'completed',
         durationMs: Date.now() - t2,
-        summary: `Synthesized ${rawScenes.length} scenes, ${totalLayers} layers & ${totalElements} vector primitives`,
+        summary: `Synthesized ${rawScenes.length} scene${
+          rawScenes.length !== 1 ? 's' : ''
+        }, ${totalLayers} layers & ${totalElements} vector primitives`,
         decisions: [
           ...archResult.failoverNotes,
           ...(Array.isArray(archBundle.architectureNotes)
             ? archBundle.architectureNotes.slice(0, 2)
             : []),
-          `Compiled ${totalLayers} procedural layers across ${rawScenes.length} scenes`,
+          `Compiled ${totalLayers} procedural layers across ${rawScenes.length} scene${
+            rawScenes.length !== 1 ? 's' : ''
+          }`,
         ].slice(0, 5),
       };
       emitTrace();
@@ -1430,18 +1589,30 @@ CRITICAL DESIGN RULES:
       trace[2] = {
         ...trace[2],
         status: 'running',
-        summary: 'Running instant deterministic WCAG AA contrast, chart math & overflow verification...',
+        summary:
+          'Running instant deterministic WCAG AA contrast, vector primitive, chart math & overflow verification...',
         decisions: [],
       };
       emitTrace();
 
       // Hydrate synchronized kinetic captions directly from Agent 1's storyboard cues (zero 3rd LLM latency)
       const scenesWithStoryboardCaptions: MotionScene[] = rawScenes.map((sc, idx) => {
+        const dur = Math.max(
+          30,
+          Math.min(
+            900,
+            Math.round(
+              userConstraints.durationInFrames ??
+                sc.durationInFrames ??
+                plannedScenes[idx]?.durationInFrames ??
+                150
+            )
+          )
+        );
         if (Array.isArray(sc.captions) && sc.captions.length > 0) {
-          return sc;
+          return { ...sc, durationInFrames: dur };
         }
         const plan = plannedScenes[idx];
-        const dur = Math.max(60, Math.min(600, Math.round(sc.durationInFrames || plan?.durationInFrames || 150)));
         const line1 = (plan?.captionLine1 || plan?.headline || '').trim();
         const line2 = (plan?.captionLine2 || plan?.subtext || '').trim();
         const dir: 'ltr' | 'rtl' =
@@ -1462,14 +1633,17 @@ CRITICAL DESIGN RULES:
             direction: dir,
           });
         }
-        return derivedCaptions.length > 0 ? { ...sc, captions: derivedCaptions } : sc;
+        return derivedCaptions.length > 0
+          ? { ...sc, durationInFrames: dur, captions: derivedCaptions }
+          : { ...sc, durationInFrames: dur };
       });
 
-      // Deterministic programmatic QA self-healing (WCAG luminance math, overflow clamp, chart integrity, RTL enforcement)
+      // Deterministic programmatic QA self-healing (WCAG luminance math, empty-graphic synthesis, non-math label cleanup, overflow clamp, chart integrity, RTL enforcement)
       const healed = runDeterministicQaHeal(
         scenesWithStoryboardCaptions,
         languageMode,
-        aspectRatio
+        aspectRatio,
+        prompt
       );
       const qaDurationMs = Math.max(1, Date.now() - t3);
       const totalCaptions = healed.scenes.reduce((acc, s) => acc + (s.captions?.length || 0), 0);
@@ -1481,7 +1655,7 @@ CRITICAL DESIGN RULES:
         summary:
           healed.healedCount > 0
             ? `Self-healed ${healed.healedCount} QA items in ${qaDurationMs}ms · Verified WCAG AA & ${totalCaptions} captions`
-            : `Passed WCAG AA, chart math & overflow audit in ${qaDurationMs}ms · ${totalCaptions} captions synced`,
+            : `Passed WCAG AA, vector & overflow audit in ${qaDurationMs}ms · ${totalCaptions} captions synced`,
         decisions: healed.auditLog.slice(0, 5),
       };
       emitTrace();

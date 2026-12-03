@@ -21,6 +21,7 @@ interface InteractiveCanvasViewportProps {
   onUpdateSceneCrop: (crop: CropBounds) => void;
   showCaptions: boolean;
   onToggleCaptions: () => void;
+  onOpenFullscreenPreview: () => void;
 }
 
 const ZERO_CROP: CropBounds = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -38,6 +39,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
   onUpdateSceneCrop,
   showCaptions,
   onToggleCaptions,
+  onOpenFullscreenPreview,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -47,6 +49,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
   const [hoveredLayerId, setHoveredLayerId] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [fontsLoadedTick, setFontsLoadedTick] = useState<number>(0);
+  const [activeGuides, setActiveGuides] = useState<{ x?: number; y?: number } | null>(null);
 
   const dragStateRef = useRef<{
     layerId: string;
@@ -205,15 +208,59 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
     const deltaPctX = ((lx - startPointerX) / spec.width) * 100;
     const deltaPctY = ((ly - startPointerY) / spec.height) * 100;
 
-    const nextX = Math.round(Math.max(5, Math.min(95, initialLayerX + deltaPctX)) * 10) / 10;
-    const nextY = Math.round(Math.max(5, Math.min(95, initialLayerY + deltaPctY)) * 10) / 10;
+    let nextX = Math.max(5, Math.min(95, initialLayerX + deltaPctX));
+    let nextY = Math.max(5, Math.min(95, initialLayerY + deltaPctY));
 
-    onMoveLayerPosition(layerId, nextX, nextY);
+    // Lightweight Canva-style Smart Alignment Guides (±1.5% snap to canvas center or peer layer centers)
+    const SNAP_THRESHOLD = 1.5;
+    const xTargets: number[] = [50];
+    const yTargets: number[] = [50];
+    for (const peer of scene.layers) {
+      if (peer.id === layerId || peer.hidden) continue;
+      xTargets.push(peer.props.x);
+      yTargets.push(peer.props.y);
+    }
+
+    let snappedX: number | undefined;
+    let bestDx = SNAP_THRESHOLD + 0.001;
+    for (const tx of xTargets) {
+      const d = Math.abs(nextX - tx);
+      if (d < bestDx) {
+        bestDx = d;
+        snappedX = tx;
+      }
+    }
+
+    let snappedY: number | undefined;
+    let bestDy = SNAP_THRESHOLD + 0.001;
+    for (const ty of yTargets) {
+      const d = Math.abs(nextY - ty);
+      if (d < bestDy) {
+        bestDy = d;
+        snappedY = ty;
+      }
+    }
+
+    if (snappedX !== undefined) nextX = snappedX;
+    if (snappedY !== undefined) nextY = snappedY;
+
+    if (snappedX !== undefined || snappedY !== undefined) {
+      setActiveGuides({ x: snappedX, y: snappedY });
+    } else {
+      setActiveGuides(null);
+    }
+
+    onMoveLayerPosition(
+      layerId,
+      Math.round(nextX * 10) / 10,
+      Math.round(nextY * 10) / 10
+    );
   };
 
   const handlePointerUp = () => {
     dragStateRef.current = null;
     cropDragRef.current = null;
+    setActiveGuides(null);
   };
 
   const selectedLayer = scene.layers.find((l) => l.id === selectedLayerId) || null;
@@ -325,25 +372,36 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
           <button
             type="button"
             onClick={() => setZoomScale((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
+            title="Zoom Out"
             className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 cursor-pointer"
           >
             -
           </button>
           <button
             type="button"
-            onClick={() => setZoomScale(1)}
-            className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 flex items-center gap-1 cursor-pointer tabular-nums"
-            title="Reset Fit Zoom"
+            onClick={onOpenFullscreenPreview}
+            className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#6366F1]/20 border border-[#1E2230] hover:border-[#6366F1]/60 text-[11px] font-mono text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer tabular-nums transition-colors"
+            title="Open Fullscreen Cinema Preview"
+            aria-label="Open Fullscreen Cinema Preview"
           >
-            <Maximize2 className="w-2.5 h-2.5" />
+            <Maximize2 className="w-2.5 h-2.5 text-[#A5B4FC]" />
             <span>{Math.round(fitRatio * zoomScale * 100)}%</span>
           </button>
           <button
             type="button"
             onClick={() => setZoomScale((z) => Math.min(1.5, +(z + 0.1).toFixed(2)))}
+            title="Zoom In"
             className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 cursor-pointer"
           >
             +
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomScale(1)}
+            title="Reset Canvas Zoom to Fit"
+            className="px-1.5 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[10px] font-mono text-slate-400 hover:text-slate-100 cursor-pointer transition-colors"
+          >
+            Fit
           </button>
         </div>
       </div>
@@ -372,10 +430,40 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
             viewBox={`0 0 ${spec.width} ${spec.height}`}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             onPointerLeave={handlePointerUp}
             onClick={() => onSelectLayer(null)}
             className="absolute inset-0 w-full h-full"
           >
+            {/* Canva-Style Smart Alignment Guides (visible ONLY while actively dragging) */}
+            {activeGuides && (
+              <g pointerEvents="none">
+                {activeGuides.x !== undefined && (
+                  <line
+                    x1={(activeGuides.x / 100) * spec.width}
+                    y1={0}
+                    x2={(activeGuides.x / 100) * spec.width}
+                    y2={spec.height}
+                    stroke="#A855F7"
+                    strokeWidth={Math.max(2, spec.width * 0.0018)}
+                    strokeDasharray="12 8"
+                    opacity={0.92}
+                  />
+                )}
+                {activeGuides.y !== undefined && (
+                  <line
+                    x1={0}
+                    y1={(activeGuides.y / 100) * spec.height}
+                    x2={spec.width}
+                    y2={(activeGuides.y / 100) * spec.height}
+                    stroke="#A855F7"
+                    strokeWidth={Math.max(2, spec.width * 0.0018)}
+                    strokeDasharray="12 8"
+                    opacity={0.92}
+                  />
+                )}
+              </g>
+            )}
             {boundsList.map((box) => {
               const isSelected = box.layerId === selectedLayerId;
               const isHovered = box.layerId === hoveredLayerId;
