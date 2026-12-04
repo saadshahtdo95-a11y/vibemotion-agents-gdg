@@ -120,14 +120,48 @@ function isThinkingConfigUnsupportedError(err: unknown): boolean {
   );
 }
 
+function isOverloaded503Error(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded')
+  );
+}
+
+function isJsonParseError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return true;
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('json') ||
+    msg.includes('unexpected end of') ||
+    msg.includes('unexpected token') ||
+    msg.includes('unterminated string') ||
+    msg.includes('expected \',\' or \']\'') ||
+    msg.includes('expected \',\' or \'}\'') ||
+    msg.includes('empty response received')
+  );
+}
+
+function isResponseMimeTypeUnsupportedError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('responsemimetype') ||
+    msg.includes('response_mime_type') ||
+    msg.includes('responseschema') ||
+    msg.includes('response_schema') ||
+    msg.includes('json mode is not enabled') ||
+    msg.includes('controlled generation')
+  );
+}
+
 function isCascadableModelError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
     isTimeoutOrAbortError(err) ||
-    msg.includes('503') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
+    isOverloaded503Error(err) ||
+    isJsonParseError(err) ||
     msg.includes('429') ||
     msg.includes('resource_exhausted') ||
     msg.includes('quota') ||
@@ -168,6 +202,9 @@ function extractShortModelError(err: unknown, timeoutMs: number): string {
   if (isTimeoutOrAbortError(err)) {
     return `timeout (${Math.round(timeoutMs / 1000)}s)`;
   }
+  if (isJsonParseError(err)) {
+    return 'malformed/truncated JSON';
+  }
   const summary = summarizeOneLineError(err);
   const lower = summary.toLowerCase();
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
@@ -201,41 +238,59 @@ async function executeGeminiModelCascade<T>(args: {
 
   for (let i = 0; i < models.length; i++) {
     const currentModel = models[i];
-    const attemptStart = Date.now();
-    try {
-      const result = await runWithAttemptTimeout(currentModel, timeoutMs, (signal) =>
-        execute(ai, currentModel, signal)
-      );
-      const elapsedSec = Math.max(0.1, (Date.now() - attemptStart) / 1000)
-        .toFixed(1)
-        .replace(/\.0$/, '');
-      const failoverNotes =
-        attemptSummaries.length > 0
-          ? [`${attemptSummaries.join(' → ')} → ${currentModel}: succeeded in ${elapsedSec}s`]
-          : [];
-      return { result, modelUsed: currentModel, failoverNotes };
-    } catch (err: unknown) {
-      lastError = err;
-      const shortErr = extractShortModelError(err, timeoutMs);
-      attemptSummaries.push(`${currentModel}: ${shortErr}`);
-      const hasNext = i + 1 < models.length;
-      if (hasNext && isCascadableModelError(err)) {
-        const nextModel = models[i + 1];
-        const wasTimeout = isTimeoutOrAbortError(err);
-        const liveNote = `${attemptSummaries.join(' → ')} → trying ${nextModel}`;
-        onFailover?.(nextModel, liveNote);
-        // Immediate failover on timeout; brief 1s backoff on 503/429 overload
-        if (!wasTimeout) {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-        continue;
-      }
-      if (attemptSummaries.length > 1) {
-        throw new Error(
-          `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(err)}`
+    let retried503 = false;
+
+    while (true) {
+      const attemptStart = Date.now();
+      try {
+        const result = await runWithAttemptTimeout(currentModel, timeoutMs, (signal) =>
+          execute(ai, currentModel, signal)
         );
+        const elapsedSec = Math.max(0.1, (Date.now() - attemptStart) / 1000)
+          .toFixed(1)
+          .replace(/\.0$/, '');
+        const failoverNotes =
+          attemptSummaries.length > 0
+            ? [`${attemptSummaries.join(' → ')} → ${currentModel}: succeeded in ${elapsedSec}s`]
+            : [];
+        return { result, modelUsed: currentModel, failoverNotes };
+      } catch (err: unknown) {
+        lastError = err;
+        const shortErr = extractShortModelError(err, timeoutMs);
+
+        // On temporary HTTP 503 overload, wait 1200ms and retry this model once before cascading
+        if (!retried503 && isOverloaded503Error(err)) {
+          retried503 = true;
+          attemptSummaries.push(`${currentModel}: 503 retry (1.2s)`);
+          onFailover?.(
+            currentModel,
+            `${currentModel}: 503 overloaded → waiting 1.2s to retry once`
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          continue;
+        }
+
+        attemptSummaries.push(`${currentModel}: ${shortErr}`);
+        const hasNext = i + 1 < models.length;
+        if (hasNext && isCascadableModelError(err)) {
+          const nextModel = models[i + 1];
+          const wasTimeout = isTimeoutOrAbortError(err);
+          const wasJson = isJsonParseError(err);
+          const liveNote = `${attemptSummaries.join(' → ')} → trying ${nextModel}`;
+          onFailover?.(nextModel, liveNote);
+          // Immediate failover on timeout or JSON parse error; brief 1s backoff on 503/429
+          if (!wasTimeout && !wasJson) {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+          break;
+        }
+        if (attemptSummaries.length > 1) {
+          throw new Error(
+            `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(err)}`
+          );
+        }
+        throw err;
       }
-      throw err;
     }
   }
 
@@ -696,7 +751,7 @@ const QA_CAPTIONS_SCHEMA = {
 const SYSTEM_DIRECTOR_PROMPT = `You are VibeMotion Studio's Senior 2D Procedural Motion Graphics Director.
 You invent bespoke 2D vector compositions in Structured JSON format.
 Supported layer types:
-- "freeform-group": bespoke 2D vector artwork using atomic primitives (polygon, rect, line, arrow, arc, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) with multi-step keyframes. NEVER emit a "freeform-group" with an empty elements array — always include 3 to 7 valid primitives!
+- "freeform-group": bespoke 2D vector artwork using atomic primitives (polygon, rect, line, arrow, arc, math-badge, grid, ring, circle, starburst, rounded-card, particles, svg-path, icon, text) with multi-step keyframes. Keep every "freeform-group" crisp and compact: strictly 4 to 10 valid primitives per graphic layer (never 0, never >10), and round all numeric coordinates/values to at most 1 decimal place!
 - "editorial-paragraph": refined translucent multi-line story/explainer card (props.text = concise card heading, props.subtext = detailed 3–5 sentence informative paragraph). Use this whenever the user asks to explain, describe, tell history, or write a paragraph!
 - "kinetic-text", "bar-chart", "counter", "chat-bubbles", "saas-card", "logo-intro".
 STRICT GEOMETRY LABEL RULE: NEVER include vertexLabels ("A","B","C","D","E"), parallelTicks, or tickMarks on non-math scenes (such as history, culture, landmarks, or business reels). ONLY include math vertex labels when the user explicitly requests a geometry or math proof.
@@ -767,19 +822,60 @@ function parseUserSceneConstraints(prompt: string): UserSceneConstraints {
   };
 }
 
+function stripTrailingCommasOutsideStrings(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j])) j++;
+      if (j < input.length && (input[j] === '}' || input[j] === ']')) {
+        // Drop trailing comma before closing } or ]
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function stripJsonFences(rawText: string): unknown {
-  const cleaned = rawText
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/```\s*$/i, '')
+  // 1. Strip accidental markdown code fences (```json ... ``` or ``` ... ```)
+  const unfenced = rawText
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/```/g, '')
     .trim();
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
+
+  // 2. Trim any leading/trailing text outside the outermost { ... } JSON object
+  const firstBrace = unfenced.indexOf('{');
+  const lastBrace = unfenced.lastIndexOf('}');
   const jsonSlice =
     firstBrace !== -1 && lastBrace > firstBrace
-      ? cleaned.slice(firstBrace, lastBrace + 1)
-      : cleaned;
-  return JSON.parse(jsonSlice);
+      ? unfenced.slice(firstBrace, lastBrace + 1)
+      : unfenced;
+
+  // 3. Remove trailing commas before ] or } safely outside quoted strings
+  const sanitized = stripTrailingCommasOutsideStrings(jsonSlice);
+
+  return JSON.parse(sanitized);
 }
 
 function getLanguageDirective(languageMode: LanguageMode): string {
@@ -844,7 +940,7 @@ async function callStructuredLLM(args: {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 4096,
+        max_tokens: 16384,
         system: `${systemInstruction}\n${fallbackJsonHint}\nRespond strictly with raw valid JSON and no markdown fences.`,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -944,7 +1040,7 @@ async function callStructuredLLM(args: {
         systemInstruction,
         responseMimeType: 'application/json',
         responseSchema: geminiSchema,
-        maxOutputTokens: 4096,
+        maxOutputTokens: 16384,
         abortSignal: signal,
       };
       const thinkingLevel = getThinkingLevelForModel(model);
@@ -959,15 +1055,42 @@ async function callStructuredLLM(args: {
           },
         });
       } catch (err: unknown) {
-        if (!isThinkingConfigUnsupportedError(err)) {
+        if (isResponseMimeTypeUnsupportedError(err)) {
+          // Fallback without responseMimeType/responseSchema only if an endpoint explicitly rejects them
+          response = await ai.models.generateContent({
+            model,
+            contents: userPrompt,
+            config: {
+              systemInstruction: `${systemInstruction}\n${fallbackJsonHint}\nRespond strictly with a single valid JSON object and no markdown fences.`,
+              maxOutputTokens: 16384,
+              abortSignal: signal,
+            },
+          });
+        } else if (isThinkingConfigUnsupportedError(err)) {
+          // Gracefully retry immediately without thinkingConfig while keeping responseMimeType: "application/json"
+          try {
+            response = await ai.models.generateContent({
+              model,
+              contents: userPrompt,
+              config: baseConfig,
+            });
+          } catch (innerErr: unknown) {
+            if (!isResponseMimeTypeUnsupportedError(innerErr)) {
+              throw innerErr;
+            }
+            response = await ai.models.generateContent({
+              model,
+              contents: userPrompt,
+              config: {
+                systemInstruction: `${systemInstruction}\n${fallbackJsonHint}\nRespond strictly with a single valid JSON object and no markdown fences.`,
+                maxOutputTokens: 16384,
+                abortSignal: signal,
+              },
+            });
+          }
+        } else {
           throw err;
         }
-        // Gracefully retry immediately without thinkingConfig if this endpoint rejects the field
-        response = await ai.models.generateContent({
-          model,
-          contents: userPrompt,
-          config: baseConfig,
-        });
       }
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -1405,7 +1528,7 @@ ${SYSTEM_DIRECTOR_PROMPT}
 ${langDirective}
 CRITICAL DESIGN RULES:
 1. Build bespoke, non-generic 2D vector compositions with clean matte backgrounds (#0B0C10, #12141B, or subtle dark gradients).
-2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual backdrop (ALWAYS containing 3 to 7 valid atomic elements — NEVER an empty elements array!) PLUS a crisp foreground layer ("editorial-paragraph", "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card").
+2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual backdrop (strictly 4 to 10 concise atomic elements with coordinates/numbers rounded to 1 decimal place — NEVER empty, NEVER bloated!) PLUS a crisp foreground layer ("editorial-paragraph", "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card").
 3. MULTI-LINE PARAGRAPH / EXPLAINER RULE:
    - Whenever the user asks to explain, describe, tell history, or write a paragraph (e.g., history of Lahore's Badshahi Mosque, biographies, cultural stories, educational explainers), YOU MUST include an "editorial-paragraph" layer where props.text is the crisp card heading and props.subtext is a rich, informative 3–5 sentence paragraph (40–90 words) — NEVER replace it with a tiny 4-word headline!
    - Pair the "editorial-paragraph" layer (y: 52, fontSize: 26) with a subtle thematic "freeform-group" background stage behind it (rings, architectural arches/lines, subtle grid, particles — NO math vertex letters!).
