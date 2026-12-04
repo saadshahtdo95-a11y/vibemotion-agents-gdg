@@ -42,6 +42,8 @@ interface ProviderRequestConfig {
 }
 
 const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
@@ -50,11 +52,11 @@ const GEMINI_FALLBACK_MODELS = [
 const MODEL_ATTEMPT_TIMEOUT_MS = 45_000;
 
 function getThinkingLevelForModel(model: string): ThinkingLevel {
-  // gemini-3.8-flash requires LOW (never pass MINIMAL to gemini-3.8-flash)
-  if (model === 'gemini-3.8-flash') {
+  // gemini-4-hydrogen and gemini-3.8-flash require LOW (keeps gemini-4-hydrogen fast; never pass MINIMAL to 3.8-flash)
+  if (model === 'gemini-4-hydrogen' || model === 'gemini-3.8-flash') {
     return ThinkingLevel.LOW;
   }
-  // gemini-3.5-flash-lite & gemini-3.6-flash use MINIMAL
+  // gemini-3.1-flash-lite, gemini-3.5-flash-lite & gemini-3.6-flash use MINIMAL (with auto-fallback without thinkingConfig if unsupported)
   return ThinkingLevel.MINIMAL;
 }
 
@@ -237,11 +239,9 @@ async function executeGeminiModelCascade<T>(args: {
   const attemptSummaries: string[] = [];
   let lastError: unknown;
 
-  for (let i = 0; i < models.length; i++) {
-    const currentModel = models[i];
-    let retried503 = false;
-
-    while (true) {
+  for (let pass = 1; pass <= 2; pass++) {
+    for (let i = 0; i < models.length; i++) {
+      const currentModel = models[i];
       const attemptStart = Date.now();
       try {
         const result = await runWithAttemptTimeout(currentModel, timeoutMs, (signal) =>
@@ -250,48 +250,48 @@ async function executeGeminiModelCascade<T>(args: {
         const elapsedSec = Math.max(0.1, (Date.now() - attemptStart) / 1000)
           .toFixed(1)
           .replace(/\.0$/, '');
+        const passLabel = pass > 1 ? ` (Pass ${pass})` : '';
         const failoverNotes =
           attemptSummaries.length > 0
-            ? [`${attemptSummaries.join(' → ')} → ${currentModel}: succeeded in ${elapsedSec}s`]
+            ? [
+                `${attemptSummaries.join(' → ')} → ${currentModel}${passLabel}: succeeded in ${elapsedSec}s`,
+              ]
             : [];
         return { result, modelUsed: currentModel, failoverNotes };
       } catch (err: unknown) {
         lastError = err;
         const shortErr = extractShortModelError(err, timeoutMs);
+        const label = pass > 1 ? `P${pass} ${currentModel}` : currentModel;
+        attemptSummaries.push(`${label}: ${shortErr}`);
 
-        // On temporary HTTP 503 overload, wait 1200ms and retry this model once before cascading
-        if (!retried503 && isOverloaded503Error(err)) {
-          retried503 = true;
-          attemptSummaries.push(`${currentModel}: 503 retry (1.2s)`);
-          onFailover?.(
-            currentModel,
-            `${currentModel}: 503 overloaded → waiting 1.2s to retry once`
-          );
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-          continue;
+        // Do not cascade or retry on non-cascadable errors (e.g. 401/403 auth errors)
+        if (!isCascadableModelError(err)) {
+          if (attemptSummaries.length > 1) {
+            throw new Error(
+              `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(err)}`
+            );
+          }
+          throw err;
         }
 
-        attemptSummaries.push(`${currentModel}: ${shortErr}`);
-        const hasNext = i + 1 < models.length;
-        if (hasNext && isCascadableModelError(err)) {
+        // Fast zero-delay pool-hopping to the next model in the current pass
+        if (i + 1 < models.length) {
           const nextModel = models[i + 1];
-          const wasTimeout = isTimeoutOrAbortError(err);
-          const wasJson = isJsonParseError(err);
           const liveNote = `${attemptSummaries.join(' → ')} → trying ${nextModel}`;
           onFailover?.(nextModel, liveNote);
-          // Immediate failover on timeout or JSON parse error; brief 1s backoff on 503/429
-          if (!wasTimeout && !wasJson) {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-          }
-          break;
+          continue;
         }
-        if (attemptSummaries.length > 1) {
-          throw new Error(
-            `Model cascade exhausted (${attemptSummaries.join(' → ')}): ${summarizeOneLineError(err)}`
-          );
-        }
-        throw err;
       }
+    }
+
+    // Only if ALL models failed on Pass 1, wait 2.5s and run one quick Pass 2
+    if (pass === 1) {
+      const firstModel = models[0];
+      onFailover?.(
+        firstModel,
+        `${attemptSummaries.join(' → ')} → all ${models.length} pools busy on Pass 1, waiting 2.5s for Pass 2`
+      );
+      await new Promise((resolve) => setTimeout(resolve, 2500));
     }
   }
 
@@ -1419,7 +1419,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Server-side Gemini Multimodal Audio Transcription (gemini-3.5-flash-lite -> gemini-3.6-flash)
+  // Server-side Gemini Multimodal Audio Transcription (plain-text mode: gemini-3.1-flash-lite -> gemini-4-hydrogen -> gemini-3.5-flash-lite)
   app.post('/api/audio/transcribe', async (req: Request, res: Response) => {
     try {
       const {
@@ -1473,17 +1473,41 @@ async function startServer() {
       const { result: transcript, runtimeBackend, modelUsed } = await runGeminiWithVertexFallback({
         provider: effectiveProvider,
         customApiKey: effectiveCustomKey,
-        models: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+        models: ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
         timeoutMs: 30000,
         execute: async (ai, model, signal) => {
-          const response = await ai.models.generateContent({
-            model,
-            contents: [{ role: 'user', parts: [audioPart, { text: promptHint }] }],
-            config: {
-              maxOutputTokens: 512,
-              abortSignal: signal,
-            },
-          });
+          const baseConfig = {
+            maxOutputTokens: 512,
+            abortSignal: signal,
+          };
+          let response;
+          if (model === 'gemini-4-hydrogen') {
+            try {
+              response = await ai.models.generateContent({
+                model,
+                contents: [{ role: 'user', parts: [audioPart, { text: promptHint }] }],
+                config: {
+                  ...baseConfig,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              });
+            } catch (err: unknown) {
+              if (!isThinkingConfigUnsupportedError(err)) {
+                throw err;
+              }
+              response = await ai.models.generateContent({
+                model,
+                contents: [{ role: 'user', parts: [audioPart, { text: promptHint }] }],
+                config: baseConfig,
+              });
+            }
+          } else {
+            response = await ai.models.generateContent({
+              model,
+              contents: [{ role: 'user', parts: [audioPart, { text: promptHint }] }],
+              config: baseConfig,
+            });
+          }
           return (response.text || '').trim().replace(/^["']|["']$/g, '');
         },
       });
