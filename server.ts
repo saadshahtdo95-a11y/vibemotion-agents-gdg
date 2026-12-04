@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { jsonrepair } from 'jsonrepair';
 import { runDeterministicQaHeal } from './src/engine/qaSelfHealer.ts';
 import type {
   AgentStepTrace,
@@ -42,8 +43,8 @@ interface ProviderRequestConfig {
 
 const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
   'gemini-3.8-flash',
+  'gemini-3.6-flash',
 ] as const;
 
 const MODEL_ATTEMPT_TIMEOUT_MS = 45_000;
@@ -822,60 +823,284 @@ function parseUserSceneConstraints(prompt: string): UserSceneConstraints {
   };
 }
 
-function stripTrailingCommasOutsideStrings(input: string): string {
-  let out = '';
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-    if (ch === ',') {
-      let j = i + 1;
-      while (j < input.length && /\s/.test(input[j])) j++;
-      if (j < input.length && (input[j] === '}' || input[j] === ']')) {
-        // Drop trailing comma before closing } or ]
-        continue;
-      }
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function stripJsonFences(rawText: string): unknown {
+function parseModelJson(rawText: string): unknown {
   // 1. Strip accidental markdown code fences (```json ... ``` or ``` ... ```)
   const unfenced = rawText
     .replace(/```(?:json)?\s*/gi, '')
     .replace(/```/g, '')
     .trim();
 
-  // 2. Trim any leading/trailing text outside the outermost { ... } JSON object
+  // 2. Trim any leading/trailing prose outside the first '{' and last '}'
   const firstBrace = unfenced.indexOf('{');
   const lastBrace = unfenced.lastIndexOf('}');
-  const jsonSlice =
+  const cleaned =
     firstBrace !== -1 && lastBrace > firstBrace
       ? unfenced.slice(firstBrace, lastBrace + 1)
       : unfenced;
 
-  // 3. Remove trailing commas before ] or } safely outside quoted strings
-  const sanitized = stripTrailingCommasOutsideStrings(jsonSlice);
+  // 3. Parse strictly first; on SyntaxError, auto-repair via jsonrepair
+  try {
+    return JSON.parse(cleaned);
+  } catch (err: unknown) {
+    if (err instanceof SyntaxError) {
+      const repaired = jsonrepair(cleaned);
+      return JSON.parse(repaired);
+    }
+    throw err;
+  }
+}
 
-  return JSON.parse(sanitized);
+interface StoryboardScenePlan {
+  title: string;
+  durationInFrames: number;
+  headline: string;
+  subtext: string;
+  visualConcept: string;
+  dataHighlight?: string;
+  captionLine1?: string;
+  captionLine2?: string;
+  direction: 'ltr' | 'rtl';
+}
+
+function isHexColor(v?: string): v is string {
+  return Boolean(v && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(v.trim()));
+}
+
+function containsUrduScript(text?: string): boolean {
+  return Boolean(text && /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text));
+}
+
+function synthesizeFallbackScenesFromStoryboard(args: {
+  plannedScenes: StoryboardScenePlan[];
+  paletteHex?: string[];
+  languageMode: LanguageMode;
+  fallbackTitle: string;
+  fallbackPrompt: string;
+  defaultDurationInFrames: number;
+}): MotionScene[] {
+  const {
+    plannedScenes,
+    paletteHex,
+    languageMode,
+    fallbackTitle,
+    fallbackPrompt,
+    defaultDurationInFrames,
+  } = args;
+
+  const validPalette = (Array.isArray(paletteHex) ? paletteHex : []).filter(isHexColor);
+  const primaryAccent = validPalette[0] || '#6366F1';
+  const secondaryAccent = validPalette[1] || '#10B981';
+  const tertiaryAccent = validPalette[2] || '#F59E0B';
+
+  const sourcePlans: StoryboardScenePlan[] =
+    plannedScenes.length > 0
+      ? plannedScenes
+      : [
+          {
+            title: fallbackTitle || 'Story Scene',
+            durationInFrames: defaultDurationInFrames,
+            headline: fallbackTitle || 'VibeMotion Scene',
+            subtext: fallbackPrompt.slice(0, 260),
+            visualConcept: 'Clean geometric accent backdrop with editorial story card',
+            direction: languageMode === 'ur-rtl' || containsUrduScript(fallbackPrompt) ? 'rtl' : 'ltr',
+          },
+        ];
+
+  return sourcePlans.map((plan, idx) => {
+    const dur = Math.max(
+      30,
+      Math.min(900, Math.round(Number(plan.durationInFrames) || defaultDurationInFrames || 150))
+    );
+    const accent = idx % 2 === 0 ? primaryAccent : secondaryAccent;
+    const altAccent = idx % 2 === 0 ? secondaryAccent : tertiaryAccent;
+
+    const headlineText = (plan.headline || plan.title || fallbackTitle || `Scene ${idx + 1}`).trim();
+    const bodyText = (plan.subtext || plan.dataHighlight || plan.visualConcept || headlineText).trim();
+    const isRtl =
+      plan.direction === 'rtl' ||
+      languageMode === 'ur-rtl' ||
+      containsUrduScript(`${headlineText} ${bodyText}`);
+    const dir: 'ltr' | 'rtl' = isRtl ? 'rtl' : 'ltr';
+    const fontFamily: 'urdu' | 'sans' = isRtl ? 'urdu' : 'sans';
+
+    const paragraphStart = Math.min(12, Math.max(0, Math.floor(dur * 0.12)));
+
+    const captions: SceneCaption[] = [];
+    const cap1 = (plan.captionLine1 || headlineText).trim();
+    const cap2 = (plan.captionLine2 || '').trim();
+    if (cap1 && cap2 && cap2 !== cap1) {
+      const mid = Math.round(dur * 0.5);
+      captions.push(
+        { id: `fb-cap-${idx}-0`, startFrame: 0, endFrame: mid, text: cap1.slice(0, 115), direction: dir },
+        { id: `fb-cap-${idx}-1`, startFrame: mid, endFrame: dur, text: cap2.slice(0, 115), direction: dir }
+      );
+    } else if (cap1) {
+      captions.push({
+        id: `fb-cap-${idx}-0`,
+        startFrame: 0,
+        endFrame: dur,
+        text: cap1.slice(0, 115),
+        direction: dir,
+      });
+    }
+
+    return {
+      id: `scene-fb-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+      title: plan.title || `Scene ${idx + 1}`,
+      durationInFrames: dur,
+      backgroundColor: '#0B0C10',
+      backgroundGradient: {
+        type: 'linear',
+        angle: 135,
+        stops: [
+          { offset: 0, color: '#0B0C10' },
+          { offset: 1, color: '#141724' },
+        ],
+      },
+      languageMode,
+      captions,
+      layers: [
+        // 1. Clean 4-primitive geometric accent layer using Agent 1's palette
+        {
+          id: `fb-geo-${idx}-0`,
+          name: `${plan.title || `Scene ${idx + 1}`} Accent Backdrop`,
+          type: 'freeform-group',
+          startFrame: 0,
+          endFrame: dur,
+          props: {
+            text: '',
+            subtext: '',
+            color: '#F8FAFC',
+            accentColor: accent,
+            fontSize: 42,
+            x: 50,
+            y: 48,
+            scale: 1,
+            chartValues: [40, 70, 90],
+            counterTarget: 100,
+            elements: [
+              {
+                id: `fb-grid-${idx}`,
+                kind: 'grid',
+                x: 0,
+                y: 0,
+                width: 780,
+                height: 440,
+                strokeColor: accent,
+                strokeWidth: 1,
+                opacity: 0.14,
+              },
+              {
+                id: `fb-ring-outer-${idx}`,
+                kind: 'ring',
+                x: 0,
+                y: 0,
+                radius: 215,
+                strokeColor: accent,
+                strokeWidth: 2,
+                dashed: true,
+                opacity: 0.34,
+                keyframes: [
+                  { frame: 0, scale: 0.85, rotation: 0, opacity: 0.15 },
+                  { frame: Math.min(35, dur), scale: 1, rotation: 18, opacity: 0.36 },
+                ],
+              },
+              {
+                id: `fb-ring-inner-${idx}`,
+                kind: 'ring',
+                x: 0,
+                y: 0,
+                radius: 140,
+                strokeColor: altAccent,
+                strokeWidth: 1.8,
+                opacity: 0.28,
+                glow: 8,
+              },
+              {
+                id: `fb-frame-line-${idx}`,
+                kind: 'line',
+                x: -280,
+                y: -170,
+                x2: 280,
+                y2: -170,
+                strokeColor: altAccent,
+                strokeWidth: 2,
+                opacity: 0.42,
+              },
+            ],
+          },
+          motionCurve: {
+            preset: 'easeOutExpo',
+            easeIn: 0.18,
+            easeOut: 0.72,
+            bounce: 0.15,
+            speed: 1,
+            targetPeak: 1,
+          },
+        },
+        // 2. Animated Headline Layer
+        {
+          id: `fb-head-${idx}-1`,
+          name: 'Headline',
+          type: 'kinetic-text',
+          startFrame: 0,
+          endFrame: dur,
+          props: {
+            text: headlineText,
+            subtext: '',
+            color: '#F8FAFC',
+            accentColor: accent,
+            fontSize: isRtl ? 46 : 52,
+            x: 50,
+            y: 22,
+            scale: 1,
+            chartValues: [40, 70, 90],
+            counterTarget: 100,
+            textDirection: dir,
+            fontFamily,
+          },
+          motionCurve: {
+            preset: 'spring',
+            easeIn: 0.2,
+            easeOut: 0.75,
+            bounce: 0.3,
+            speed: 1.05,
+            targetPeak: 1.05,
+          },
+        },
+        // 3. Editorial Paragraph Summary Layer
+        {
+          id: `fb-para-${idx}-2`,
+          name: 'Editorial Summary',
+          type: 'editorial-paragraph',
+          startFrame: paragraphStart,
+          endFrame: dur,
+          props: {
+            text: plan.dataHighlight ? `${plan.title} · ${plan.dataHighlight}` : plan.title,
+            subtext: bodyText,
+            color: '#F8FAFC',
+            accentColor: altAccent,
+            fontSize: isRtl ? 26 : 25,
+            x: 50,
+            y: 55,
+            scale: 1,
+            chartValues: [40, 70, 90],
+            counterTarget: 100,
+            textDirection: dir,
+            fontFamily,
+          },
+          motionCurve: {
+            preset: 'easeOutExpo',
+            easeIn: 0.2,
+            easeOut: 0.78,
+            bounce: 0.2,
+            speed: 1,
+            targetPeak: 1,
+          },
+        },
+      ],
+    };
+  });
 }
 
 function getLanguageDirective(languageMode: LanguageMode): string {
@@ -952,7 +1177,7 @@ async function callStructuredLLM(args: {
     const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
     const rawText = data.content?.find((c) => c.type === 'text')?.text || '{}';
     return {
-      data: stripJsonFences(rawText),
+      data: parseModelJson(rawText),
       runtimeBackend: 'Custom BYOK',
       modelUsed: model,
       failoverNotes: [],
@@ -1016,7 +1241,7 @@ async function callStructuredLLM(args: {
     };
     const rawText = data.choices?.[0]?.message?.content || '{}';
     return {
-      data: stripJsonFences(rawText),
+      data: parseModelJson(rawText),
       runtimeBackend: 'Custom BYOK',
       modelUsed: model,
       failoverNotes: [],
@@ -1096,7 +1321,8 @@ async function callStructuredLLM(args: {
       if (!rawText) {
         throw new Error(`Empty response received from ${model}.`);
       }
-      return stripJsonFences(rawText);
+      // Run parseModelJson (with jsonrepair) INSIDE the cascade loop so unrepairable SyntaxErrors fail over to the next model
+      return parseModelJson(rawText);
     },
   });
 
@@ -1633,22 +1859,50 @@ CRITICAL DESIGN RULES:
         storyboardScenes: plannedScenes,
       })}\nAspect Ratio: ${aspectRatio}\nOriginal User Prompt: "${prompt}"`;
 
-      const archResult = await callStructuredLLM({
-        cfg,
-        systemInstruction: architectSystem,
-        userPrompt: architectPrompt,
-        geminiSchema: MULTI_SCENE_BUNDLE_SCHEMA,
-        fallbackJsonHint: `Return JSON: { scenes: [EXACTLY ${effectiveTargetCount} complete MotionScene object(s) with layers and backgroundGradient], architectureNotes: ["..."] }.`,
-        onFailover: createFailoverHandler(1),
-      });
-      activeRuntimeBackend = archResult.runtimeBackend;
-      activeModel = archResult.modelUsed;
-      const archBundle = archResult.data as {
-        scenes?: MotionScene[];
-        architectureNotes?: string[];
-      };
+      let rawScenes: MotionScene[] = [];
+      let archNotes: string[] = [];
+      let archFailoverNotes: string[] = [];
+      let usedStoryboardSafetyNet = false;
+      let safetyNetReason = '';
 
-      let rawScenes = Array.isArray(archBundle.scenes) ? archBundle.scenes : [];
+      try {
+        const archResult = await callStructuredLLM({
+          cfg,
+          systemInstruction: architectSystem,
+          userPrompt: architectPrompt,
+          geminiSchema: MULTI_SCENE_BUNDLE_SCHEMA,
+          fallbackJsonHint: `Return JSON: { scenes: [EXACTLY ${effectiveTargetCount} complete MotionScene object(s) with layers and backgroundGradient], architectureNotes: ["..."] }.`,
+          onFailover: createFailoverHandler(1),
+        });
+        activeRuntimeBackend = archResult.runtimeBackend;
+        activeModel = archResult.modelUsed;
+        archFailoverNotes = archResult.failoverNotes;
+        const archBundle = archResult.data as {
+          scenes?: MotionScene[];
+          architectureNotes?: string[];
+        };
+        rawScenes = Array.isArray(archBundle?.scenes) ? archBundle.scenes : [];
+        archNotes = Array.isArray(archBundle?.architectureNotes)
+          ? archBundle.architectureNotes
+          : [];
+      } catch (agent2Err: unknown) {
+        usedStoryboardSafetyNet = true;
+        safetyNetReason = summarizeOneLineError(agent2Err);
+      }
+
+      // Zero-Crash Storyboard Safety Net: if all 3 Agent 2 models failed or returned no scenes,
+      // deterministically synthesize clean valid scenes directly from Agent 1's storyboard
+      if (rawScenes.length === 0) {
+        usedStoryboardSafetyNet = true;
+        rawScenes = synthesizeFallbackScenesFromStoryboard({
+          plannedScenes,
+          paletteHex: storyboard.paletteHex,
+          languageMode,
+          fallbackTitle: storyboard.projectTitle || 'VibeMotion Scene',
+          fallbackPrompt: prompt,
+          defaultDurationInFrames: userConstraints.durationInFrames ?? 150,
+        });
+      }
 
       // Strictly enforce user-requested scene count and exact durationInFrames
       if (userConstraints.sceneCount !== null && rawScenes.length > userConstraints.sceneCount) {
@@ -1688,20 +1942,30 @@ CRITICAL DESIGN RULES:
 
       trace[1] = {
         ...trace[1],
-        status: 'completed',
+        status: usedStoryboardSafetyNet ? 'healed' : 'completed',
         durationMs: Date.now() - t2,
-        summary: `Synthesized ${rawScenes.length} scene${
-          rawScenes.length !== 1 ? 's' : ''
-        }, ${totalLayers} layers & ${totalElements} vector primitives`,
-        decisions: [
-          ...archResult.failoverNotes,
-          ...(Array.isArray(archBundle.architectureNotes)
-            ? archBundle.architectureNotes.slice(0, 2)
-            : []),
-          `Compiled ${totalLayers} procedural layers across ${rawScenes.length} scene${
-            rawScenes.length !== 1 ? 's' : ''
-          }`,
-        ].slice(0, 5),
+        summary: usedStoryboardSafetyNet
+          ? `Synthesized fallback scenes from Agent 1 storyboard (${rawScenes.length} scene${
+              rawScenes.length !== 1 ? 's' : ''
+            }, ${totalLayers} layers)`
+          : `Synthesized ${rawScenes.length} scene${
+              rawScenes.length !== 1 ? 's' : ''
+            }, ${totalLayers} layers & ${totalElements} vector primitives`,
+        decisions: usedStoryboardSafetyNet
+          ? [
+              'Synthesized fallback scenes from Agent 1 storyboard',
+              ...(safetyNetReason ? [`Agent 2 model failover detail: ${safetyNetReason}`] : []),
+              `Generated ${rawScenes.length} scene${
+                rawScenes.length !== 1 ? 's' : ''
+              } with headline, editorial paragraph & 4-primitive accent layer`,
+            ].slice(0, 5)
+          : [
+              ...archFailoverNotes,
+              ...archNotes.slice(0, 2),
+              `Compiled ${totalLayers} procedural layers across ${rawScenes.length} scene${
+                rawScenes.length !== 1 ? 's' : ''
+              }`,
+            ].slice(0, 5),
       };
       emitTrace();
 
