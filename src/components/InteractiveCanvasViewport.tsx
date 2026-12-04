@@ -7,6 +7,7 @@ import {
   CropBounds,
   MotionScene,
 } from '../types/motion';
+import { WheelSlider } from './WheelSlider';
 
 interface InteractiveCanvasViewportProps {
   scene: MotionScene;
@@ -299,9 +300,9 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
       className="flex-1 bg-[#0B0C10] studio-dot-grid flex flex-col items-center justify-between overflow-hidden relative select-none"
     >
       {/* Top Stage Context Bar */}
-      <div className="w-full h-9 px-4 border-b border-[#1E212B] flex items-center justify-between text-xs text-slate-400 shrink-0 bg-[#12141B]/95">
+      <div className="w-full h-10 px-4 border-b border-white/10 flex items-center justify-between text-xs text-slate-400 shrink-0 bg-[#11131B]/95">
         <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums min-w-0">
-          <span className="text-slate-200 font-sans font-medium truncate">{scene.title}</span>
+          <span className="text-slate-100 font-sans font-semibold truncate">{scene.title}</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
           <span>
             {spec.width}×{spec.height}
@@ -311,7 +312,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
           {selectedLayer && !cropMode && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-[#6366F1] flex items-center gap-1 whitespace-nowrap">
+              <span className="text-cyan-300 flex items-center gap-1 whitespace-nowrap">
                 {selectedLayer.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Crosshair className="w-3 h-3" />}
                 X {selectedLayer.props.x.toFixed(1)}% Y {selectedLayer.props.y.toFixed(1)}%
               </span>
@@ -320,7 +321,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
           {cropMode && cropTarget && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-[#10B981] flex items-center gap-1 whitespace-nowrap">
+              <span className="text-cyan-300 flex items-center gap-1 whitespace-nowrap">
                 <Crop className="w-3 h-3" />
                 Cropping: {cropTarget.label} (T{cropTarget.crop.top}% R{cropTarget.crop.right}% B{cropTarget.crop.bottom}% L{cropTarget.crop.left}%)
               </span>
@@ -340,7 +341,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
                     onUpdateSceneCrop(ZERO_CROP);
                   }
                 }}
-                className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25 text-[11px] text-rose-300 flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <RotateCcw className="w-2.5 h-2.5" />
                 Reset Crop
@@ -348,7 +349,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
               <button
                 type="button"
                 onClick={onToggleCropMode}
-                className="px-2 py-0.5 rounded bg-[#10B981] text-slate-950 font-semibold text-[11px] cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-[11px] cursor-pointer transition-colors"
               >
                 Done
               </button>
@@ -359,10 +360,10 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
             type="button"
             onClick={onToggleCaptions}
             title="Toggle Synchronized WCAG AA Bottom Captions"
-            className={`px-2 py-0.5 rounded border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+            className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
               showCaptions
-                ? 'bg-[#10B981]/15 border-[#10B981]/60 text-[#10B981]'
-                : 'bg-[#12141D] border-[#1E2230] text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-300'
+                : 'bg-[#0B0D14] border-white/10 text-slate-400 hover:text-slate-200'
             }`}
           >
             <Captions className="w-3 h-3" />
@@ -373,25 +374,36 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
             type="button"
             onClick={() => setZoomScale((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
             title="Zoom Out"
-            className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 cursor-pointer"
+            className="px-2 py-1 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 border border-white/10 hover:border-cyan-400/40 text-[11px] font-mono text-slate-300 hover:text-cyan-100 cursor-pointer transition-colors"
           >
             -
           </button>
+          <WheelSlider
+            min={60}
+            max={150}
+            step={5}
+            value={Math.round(zoomScale * 100)}
+            onValueChange={(v) => setZoomScale(+(v / 100).toFixed(2))}
+            glowColor="cyan"
+            aria-label="Canvas Zoom"
+            title="Canvas Zoom"
+            className="w-16 h-1.5 bg-[#0B0D14] hidden lg:block"
+          />
           <button
             type="button"
             onClick={onOpenFullscreenPreview}
-            className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#6366F1]/20 border border-[#1E2230] hover:border-[#6366F1]/60 text-[11px] font-mono text-slate-200 hover:text-white flex items-center gap-1 cursor-pointer tabular-nums transition-colors"
+            className="px-2.5 py-1 rounded-lg bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/35 hover:border-cyan-400/70 text-[11px] font-mono text-cyan-200 hover:text-white flex items-center gap-1 cursor-pointer tabular-nums transition-all"
             title="Open Fullscreen Cinema Preview"
             aria-label="Open Fullscreen Cinema Preview"
           >
-            <Maximize2 className="w-2.5 h-2.5 text-[#A5B4FC]" />
+            <Maximize2 className="w-2.5 h-2.5 text-cyan-300" />
             <span>{Math.round(fitRatio * zoomScale * 100)}%</span>
           </button>
           <button
             type="button"
             onClick={() => setZoomScale((z) => Math.min(1.5, +(z + 0.1).toFixed(2)))}
             title="Zoom In"
-            className="px-2 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[11px] font-mono text-slate-300 cursor-pointer"
+            className="px-2 py-1 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 border border-white/10 hover:border-cyan-400/40 text-[11px] font-mono text-slate-300 hover:text-cyan-100 cursor-pointer transition-colors"
           >
             +
           </button>
@@ -399,7 +411,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
             type="button"
             onClick={() => setZoomScale(1)}
             title="Reset Canvas Zoom to Fit"
-            className="px-1.5 py-0.5 rounded bg-[#12141D] hover:bg-[#191C28] border border-[#1E2230] text-[10px] font-mono text-slate-400 hover:text-slate-100 cursor-pointer transition-colors"
+            className="px-2 py-1 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 border border-white/10 hover:border-cyan-400/40 text-[10px] font-mono text-slate-300 hover:text-cyan-100 cursor-pointer transition-colors"
           >
             Fit
           </button>
@@ -413,7 +425,7 @@ export const InteractiveCanvasViewport: React.FC<InteractiveCanvasViewportProps>
       >
         <div
           style={{ width: `${displayW}px`, height: `${displayH}px` }}
-          className="relative rounded-md overflow-hidden border border-[#252936] shadow-[0_24px_64px_rgba(0,0,0,0.68)] shrink-0 bg-[#0B0C10]"
+          className="relative rounded-xl overflow-hidden border border-white/12 shadow-[0_24px_64px_rgba(0,0,0,0.68)] shrink-0 bg-[#0B0C10]"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Deterministic 2D Procedural Canvas */}

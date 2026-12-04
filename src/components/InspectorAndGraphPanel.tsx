@@ -23,6 +23,7 @@ import {
   MotionLayer,
   MotionScene,
 } from '../types/motion';
+import { WheelSlider } from './WheelSlider';
 
 interface InspectorAndGraphPanelProps {
   isOpen: boolean;
@@ -378,21 +379,20 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
         </div>
 
         {/* Target Peak Scale / Value (%) Master Control (0% to 250%) */}
-        <div className="p-3 rounded-lg bg-[#090A0F] border border-[#6366F1]/40 space-y-2">
+        <div className="p-3.5 rounded-2xl bg-[#0B0D14] border border-indigo-400/35 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">Target Peak Scale / Value (%)</span>
-            <span className="font-mono text-[#6366F1] font-semibold tabular-nums">
+            <span className="font-mono text-indigo-300 font-semibold tabular-nums">
               {Math.round(targetPeak * 100)}%
             </span>
           </div>
-          <input
-            type="range"
+          <WheelSlider
             min={0}
             max={250}
             step={5}
             value={Math.round(targetPeak * 100)}
-            onChange={(e) => {
-              const nextPeak = +(parseInt(e.target.value, 10) / 100).toFixed(2);
+            onValueChange={(val) => {
+              const nextPeak = +(val / 100).toFixed(2);
               onUpdateLayer(selectedLayer.id, (prev) => {
                 const oldPeak = prev.motionCurve.targetPeak ?? 1.0;
                 const delta = nextPeak - oldPeak;
@@ -409,7 +409,10 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
                 };
               });
             }}
-            className="w-full accent-[#6366F1] cursor-pointer h-1.5 bg-[#12141D] rounded-lg"
+            glowColor="indigo"
+            aria-label="Target Peak Scale"
+            title="Target Peak Scale"
+            className="w-full h-1.5 bg-[#12141D]"
           />
           <div className="flex items-center justify-between gap-1 pt-0.5">
             {[50, 100, 150, 200, 250].map((pct) => (
@@ -543,14 +546,16 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
                   {slider.format(slider.value)}
                 </span>
               </div>
-              <input
-                type="range"
+              <WheelSlider
                 min={slider.min}
                 max={slider.max}
                 step={slider.step}
                 value={slider.value}
-                onChange={(e) => slider.onChange(parseFloat(e.target.value))}
-                className="w-full accent-[#6366F1] cursor-pointer h-1.5 bg-[#090A0F] rounded-lg"
+                onValueChange={(nextVal) => slider.onChange(nextVal)}
+                glowColor="indigo"
+                aria-label={slider.label}
+                title={slider.label}
+                className="w-full h-1.5 bg-[#0B0D14]"
               />
             </div>
           ))}
@@ -806,8 +811,13 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
             />
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-slate-400">Base Scale</label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-[11px] font-medium text-slate-400">Base Scale</label>
+              <span className="font-mono text-[10px] text-indigo-300 tabular-nums">
+                {Math.round(props.scale * 100)}%
+              </span>
+            </div>
             <input
               type="number"
               min={0.25}
@@ -820,7 +830,23 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
                   props: { ...l.props, scale: Math.max(0.25, Math.min(3.0, Number(e.target.value) || 1)) },
                 }))
               }
-              className="w-full bg-[#090A0F] border border-[#1E2230] focus:border-[#6366F1] rounded-md px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-100 focus:outline-none"
+              className="w-full bg-[#0B0D14] border border-white/10 focus:border-indigo-400 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-100 focus:outline-none"
+            />
+            <WheelSlider
+              min={0.25}
+              max={3.0}
+              step={0.05}
+              value={props.scale}
+              onValueChange={(nextScale) =>
+                onUpdateLayer(selectedLayer.id, (l) => ({
+                  ...l,
+                  props: { ...l.props, scale: nextScale },
+                }))
+              }
+              glowColor="indigo"
+              aria-label="Base Scale Slider"
+              title="Base Scale"
+              className="w-full h-1.5 bg-[#0B0D14]"
             />
           </div>
         </div>
@@ -1021,17 +1047,17 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
       )}
 
       <aside
-        className={`bg-[#12141B] flex flex-col shrink-0 h-full overflow-hidden transition-all duration-200 ease-out ${
+        className={`bg-[#11131B] flex flex-col shrink-0 h-full overflow-hidden transition-all duration-200 ease-out ${
           isOpen
-            ? 'w-[300px] border-l border-[#1E212B] opacity-100'
+            ? 'w-[304px] border-l border-white/10 opacity-100'
             : 'w-0 border-l-0 opacity-0 pointer-events-none'
         }`}
       >
-        <div className="w-[300px] h-full flex flex-col overflow-hidden">
+        <div className="w-[304px] h-full flex flex-col overflow-hidden">
           {/* Top Header + Segmented Tabs + Collapse Chevron */}
-          <div className="px-3 pt-2.5 pb-2.5 border-b border-[#1E212B] space-y-2 shrink-0">
+          <div className="px-3.5 pt-3 pb-3 border-b border-white/10 space-y-2.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-slate-200 tracking-tight">
+              <span className="text-[11px] font-semibold text-slate-100 tracking-tight">
                 Inspector &amp; Curves
               </span>
               <div className="flex items-center gap-1.5">
@@ -1043,10 +1069,10 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
                       ? 'Auto-open when selecting a layer is ON'
                       : 'Auto-open when selecting a layer is OFF'
                   }
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-lg text-[9px] font-mono border transition-colors cursor-pointer ${
                     autoOpenOnSelect
-                      ? 'bg-[#6366F1]/15 border-[#6366F1]/50 text-[#A5B4FC]'
-                      : 'bg-[#0B0C10] border-[#1E212B] text-slate-500 hover:text-slate-300'
+                      ? 'bg-indigo-500/15 border-indigo-400/40 text-indigo-200'
+                      : 'bg-[#0B0D14] border-white/10 text-slate-500 hover:text-slate-300'
                   }`}
                 >
                   Auto-Open {autoOpenOnSelect ? 'ON' : 'OFF'}
@@ -1056,20 +1082,20 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
                   onClick={onToggleOpen}
                   title="Collapse Inspector (or press Tab for Focus Mode)"
                   aria-label="Collapse Inspector"
-                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#191C26] transition-colors cursor-pointer"
+                  className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#0B0C10] border border-[#1E212B] rounded-md">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#0B0D14] border border-white/10 rounded-xl">
               <button
                 type="button"
                 onClick={() => setActiveTab('properties')}
-                className={`flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all whitespace-nowrap cursor-pointer ${
                   activeTab === 'properties'
-                    ? 'bg-[#6366F1] text-white'
+                    ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -1080,9 +1106,9 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('graph')}
-                className={`flex items-center justify-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all whitespace-nowrap cursor-pointer ${
                   activeTab === 'graph'
-                    ? 'bg-[#6366F1] text-white'
+                    ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -1093,7 +1119,7 @@ export const InspectorAndGraphPanel: React.FC<InspectorAndGraphPanelProps> = ({
           </div>
 
           {/* Scrollable Inspector Body */}
-          <div className="flex-1 overflow-y-auto p-3.5">
+          <div className="flex-1 overflow-y-auto p-4">
             {activeTab === 'properties' ? renderLayerProperties() : renderMotionGraphEditor()}
           </div>
         </div>

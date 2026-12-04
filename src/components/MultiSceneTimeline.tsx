@@ -39,6 +39,7 @@ import {
 import { formatTimecode } from '../engine/interpolation';
 import { AudioClip, AudioTrack, MotionScene, StudioBeatPreset } from '../types/motion';
 import { SongSectionDrawer } from './SongSectionDrawer';
+import { WheelSlider } from './WheelSlider';
 
 const SCENE_ACCENTS = ['#6366F1', '#10B981', '#F59E0B', '#38BDF8', '#EC4899', '#A855F7'];
 
@@ -544,10 +545,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
 
       <section
         onPointerUp={handlePointerUpAll}
-        className="h-[305px] bg-[#12141B] border-t border-[#1E212B] flex flex-col shrink-0 select-none"
+        className="h-[305px] bg-[#12141B] border-t border-white/10 flex flex-col shrink-0 select-none"
       >
       {/* ROW 1: Dedicated Always-Visible Scene Navigator Strip */}
-      <div className="h-9 px-3 border-b border-[#1E212B] bg-[#0F1117] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-9 px-3 border-b border-white/10 bg-[#0F1117] flex items-center justify-between gap-2 shrink-0">
         <div
           ref={sceneStripScrollRef}
           className="flex items-center gap-1.5 overflow-x-auto py-0.5 min-w-0"
@@ -585,11 +586,11 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                 }}
                 onClick={() => onSelectScene(idx)}
                 title={`${sc.title} · Drag to reorder`}
-                className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
+                className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
                   isCurrent
-                    ? 'bg-[#1C2030] border-[#6366F1] text-white'
-                    : 'bg-[#12141B] border-[#1E212B] text-slate-300 hover:border-[#2E3445] hover:text-white'
-                } ${isDragTarget ? 'ring-1 ring-[#10B981]' : ''}`}
+                    ? 'bg-cyan-500/12 border-cyan-400/40 text-white'
+                    : 'bg-[#12141B] border-white/10 text-slate-300 hover:border-white/20 hover:text-white'
+                } ${isDragTarget ? 'ring-1 ring-emerald-400' : ''}`}
               >
                 <GripVertical className="w-2.5 h-2.5 text-slate-600 group-hover:text-slate-400 cursor-grab shrink-0" />
                 <span
@@ -644,7 +645,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
         </div>
 
         {/* Right: Active Scene Duration Selector */}
-        <div className="flex items-center gap-2 shrink-0 pl-2 border-l border-[#1E212B]">
+        <div className="flex items-center gap-2 shrink-0 pl-2 border-l border-white/10">
           <span className="text-[10px] text-slate-500 hidden sm:inline whitespace-nowrap">
             Scene Duration
           </span>
@@ -652,7 +653,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             value={activeScene.durationInFrames}
             onChange={(e) => onUpdateSceneDuration(Number(e.target.value))}
             aria-label="Active Scene Duration"
-            className="bg-[#0B0C10] border border-[#1E212B] hover:border-[#2E3445] rounded-md px-2 py-0.5 font-mono text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+            className="bg-[#0B0C10] border border-white/10 hover:border-white/20 rounded-lg px-2 py-0.5 font-mono text-[11px] text-slate-200 focus:outline-none cursor-pointer"
           >
             {![90, 150, 210, 300].includes(activeScene.durationInFrames) && (
               <option value={activeScene.durationInFrames}>
@@ -668,7 +669,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
       </div>
 
       {/* ROW 2: Clean Edit & Transport Toolbar + Timeline Zoom Slider */}
-      <div className="h-10 px-3 border-b border-[#1E212B] flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+      <div className="h-10 px-3 border-b border-white/10 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
         {/* Left: Transport + Timecode */}
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -734,16 +735,16 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
           </div>
         </div>
 
-        {/* Center: Clean Edit Tools */}
+        {/* Center: Clean Edit Tools (Cyan/Sky editing family + Rose destructive family) */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             disabled={!hasLayers}
             onClick={() => onSplitLayer(targetLayerId || undefined)}
             title="Split Selected Layer at Playhead (S)"
-            className="h-7 px-2 rounded-md bg-[#0B0C10] hover:bg-[#191C26] disabled:opacity-40 border border-[#1E212B] hover:border-[#6366F1]/60 text-[11px] font-medium text-slate-200 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-7 px-2.5 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 disabled:opacity-40 border border-white/10 hover:border-cyan-400/50 text-[11px] font-medium text-cyan-100 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Scissors className="w-3.5 h-3.5 text-[#6366F1]" />
+            <Scissors className="w-3.5 h-3.5 text-cyan-400" />
             <span>Split</span>
           </button>
 
@@ -756,10 +757,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                 ? 'Razor Blade Active — Click any layer or audio clip to cut'
                 : 'Razor Blade Tool — Click anywhere on a clip to cut'
             }
-            className={`w-7 h-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
               razorMode
-                ? 'bg-[#6366F1] border-[#6366F1] text-white'
-                : 'bg-[#0B0C10] border-[#1E212B] text-slate-300 hover:bg-[#191C26] hover:text-white'
+                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                : 'bg-[#0B0D14] border-white/10 text-cyan-300/80 hover:bg-cyan-500/12 hover:border-cyan-400/40 hover:text-cyan-100'
             }`}
           >
             <Slice className="w-3.5 h-3.5" />
@@ -770,9 +771,9 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             disabled={!hasLayers}
             onClick={() => onTrimLayerIn(targetLayerId || undefined)}
             title="Trim Start to Playhead ([)"
-            className="h-7 px-1.5 rounded-md bg-[#0B0C10] hover:bg-[#191C26] disabled:opacity-40 border border-[#1E212B] text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-7 px-2 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 disabled:opacity-40 border border-white/10 hover:border-cyan-400/45 text-[11px] font-medium text-slate-200 hover:text-cyan-100 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowRightToLine className="w-3.5 h-3.5 text-[#10B981]" />
+            <ArrowRightToLine className="w-3.5 h-3.5 text-cyan-400" />
             <span className="hidden xl:inline">Trim In</span>
           </button>
 
@@ -781,9 +782,9 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             disabled={!hasLayers}
             onClick={() => onTrimLayerOut(targetLayerId || undefined)}
             title="Trim End to Playhead (])"
-            className="h-7 px-1.5 rounded-md bg-[#0B0C10] hover:bg-[#191C26] disabled:opacity-40 border border-[#1E212B] text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-7 px-2 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/15 disabled:opacity-40 border border-white/10 hover:border-cyan-400/45 text-[11px] font-medium text-slate-200 hover:text-cyan-100 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowLeftToLine className="w-3.5 h-3.5 text-[#10B981]" />
+            <ArrowLeftToLine className="w-3.5 h-3.5 text-cyan-400" />
             <span className="hidden xl:inline">Trim Out</span>
           </button>
 
@@ -792,10 +793,10 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             onClick={onToggleCropMode}
             aria-pressed={cropMode}
             title="Crop Tool (C)"
-            className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               cropMode
-                ? 'bg-[#10B981] border-[#10B981] text-slate-950 font-semibold'
-                : 'bg-[#0B0C10] border-[#1E212B] text-slate-300 hover:bg-[#191C26] hover:text-white'
+                ? 'bg-cyan-500 border-cyan-400 text-slate-950 font-semibold'
+                : 'bg-[#0B0D14] border-white/10 text-cyan-200 hover:bg-cyan-500/15 hover:border-cyan-400/50'
             }`}
           >
             <Crop className="w-3.5 h-3.5" />
@@ -807,24 +808,24 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             onClick={handleToggleCutRange}
             aria-pressed={Boolean(cutRange)}
             title="Ripple Cut Range (Shift+Drag or I / O)"
-            className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               cutRange
-                ? 'bg-rose-600 border-rose-500 text-white'
-                : 'bg-[#0B0C10] border-[#1E212B] text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/40'
+                ? 'bg-rose-500 border-rose-400 text-white'
+                : 'bg-rose-500/10 border-rose-400/25 text-rose-300 hover:bg-rose-500/20 hover:border-rose-400/50'
             }`}
           >
             <Scissors className="w-3.5 h-3.5" />
             <span>Cut Range</span>
           </button>
 
-          <div className="h-4 w-px bg-[#1E212B] mx-0.5 shrink-0" aria-hidden="true" />
+          <div className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
           <button
             type="button"
             disabled={!hasLayers}
             onClick={() => onDuplicateLayer(targetLayerId || undefined)}
             title="Duplicate Layer (Ctrl+D)"
-            className="w-7 h-7 rounded-md bg-[#0B0C10] hover:bg-[#191C26] disabled:opacity-40 border border-[#1E212B] text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-lg bg-[#0B0D14] hover:bg-cyan-500/12 disabled:opacity-40 border border-white/10 hover:border-cyan-400/40 text-slate-300 hover:text-cyan-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             <CopyPlus className="w-3.5 h-3.5" />
           </button>
@@ -834,7 +835,7 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
             disabled={!targetLayerId}
             onClick={() => targetLayerId && onDeleteLayer(targetLayerId)}
             title="Delete Selected Layer (Delete)"
-            className="w-7 h-7 rounded-md bg-[#0B0C10] hover:bg-rose-500/20 disabled:opacity-40 border border-[#1E212B] text-slate-300 hover:text-rose-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 border border-rose-400/25 hover:border-rose-400/50 text-rose-300 hover:text-rose-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -904,20 +905,21 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
           </button>
         </div>
 
-        {/* Right: Timeline Zoom Slider */}
-        <div className="flex items-center gap-2 shrink-0 pl-2 border-l border-[#1E212B]">
-          <ZoomIn className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-          <input
-            type="range"
+        {/* Right: Timeline Zoom Slider (Mouse-Wheel Enabled) */}
+        <div className="flex items-center gap-2 shrink-0 pl-2.5 border-l border-white/10">
+          <ZoomIn className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
+          <WheelSlider
             min={100}
             max={300}
             step={10}
             value={Math.round(timelineZoom * 100)}
-            onChange={(e) => setTimelineZoom(parseInt(e.target.value, 10) / 100)}
+            onValueChange={(v) => setTimelineZoom(v / 100)}
+            glowColor="cyan"
             aria-label="Timeline Zoom"
-            className="w-20 accent-[#6366F1] cursor-pointer h-1 bg-[#0B0C10] rounded-lg"
+            title="Timeline Zoom"
+            className="w-20 h-1.5 bg-[#0B0D14]"
           />
-          <span className="font-mono text-[10px] text-slate-400 tabular-nums w-8 text-right">
+          <span className="font-mono text-[10px] text-slate-300 tabular-nums w-8 text-right">
             {Math.round(timelineZoom * 100)}%
           </span>
         </div>
@@ -1317,18 +1319,20 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-slate-500">Clip Vol</span>
-                    <input
-                      type="range"
+                    <WheelSlider
                       min={0}
                       max={150}
                       step={5}
                       value={Math.round(selectedAudioClip.volume * 100)}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         onUpdateAudioClip(selectedAudioClip.id, {
-                          volume: parseInt(e.target.value, 10) / 100,
+                          volume: v / 100,
                         })
                       }
-                      className="w-14 accent-emerald-400 cursor-pointer h-1"
+                      glowColor="emerald"
+                      aria-label="Clip Volume"
+                      title="Clip Volume"
+                      className="w-14 h-1.5"
                     />
                     <span className="font-mono text-slate-300 tabular-nums w-7">
                       {Math.round(selectedAudioClip.volume * 100)}%
@@ -1336,18 +1340,20 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-slate-500">In</span>
-                    <input
-                      type="range"
+                    <WheelSlider
                       min={0}
                       max={4}
                       step={0.1}
                       value={selectedAudioClip.fadeInSec}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         onUpdateAudioClip(selectedAudioClip.id, {
-                          fadeInSec: parseFloat(e.target.value),
+                          fadeInSec: v,
                         })
                       }
-                      className="w-12 accent-cyan-400 cursor-pointer h-1"
+                      glowColor="cyan"
+                      aria-label="Fade In Seconds"
+                      title="Audio Fade In"
+                      className="w-12 h-1.5"
                     />
                     <span className="font-mono text-slate-300 tabular-nums w-6">
                       {selectedAudioClip.fadeInSec.toFixed(1)}s
@@ -1355,18 +1361,20 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-slate-500">Out</span>
-                    <input
-                      type="range"
+                    <WheelSlider
                       min={0}
                       max={4}
                       step={0.1}
                       value={selectedAudioClip.fadeOutSec}
-                      onChange={(e) =>
+                      onValueChange={(v) =>
                         onUpdateAudioClip(selectedAudioClip.id, {
-                          fadeOutSec: parseFloat(e.target.value),
+                          fadeOutSec: v,
                         })
                       }
-                      className="w-12 accent-cyan-400 cursor-pointer h-1"
+                      glowColor="cyan"
+                      aria-label="Fade Out Seconds"
+                      title="Audio Fade Out"
+                      className="w-12 h-1.5"
                     />
                     <span className="font-mono text-slate-300 tabular-nums w-6">
                       {selectedAudioClip.fadeOutSec.toFixed(1)}s
@@ -1534,19 +1542,20 @@ export const MultiSceneTimeline: React.FC<MultiSceneTimelineProps> = ({
                         ) : (
                           <Volume2 className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
                         )}
-                        <input
-                          type="range"
+                        <WheelSlider
                           min={0}
                           max={150}
                           step={5}
                           value={Math.round(track.volume * 100)}
-                          onChange={(e) =>
+                          onValueChange={(v) =>
                             onUpdateAudioTrack(track.id, {
-                              volume: parseInt(e.target.value, 10) / 100,
+                              volume: v / 100,
                             })
                           }
+                          glowColor="emerald"
                           aria-label={`${track.name} Volume`}
-                          className="flex-1 accent-emerald-400 cursor-pointer h-1"
+                          title={`${track.name} Volume`}
+                          className="flex-1 h-1.5"
                         />
                         <span className="font-mono text-[9px] text-slate-400 tabular-nums w-7 text-right">
                           {Math.round(track.volume * 100)}%

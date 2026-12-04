@@ -34,9 +34,47 @@ const MATH_GEOMETRY_REGEX =
 const HERITAGE_ARCHITECTURE_REGEX =
   /\b(mosque|masjid|lahore|badshahi|minar|fort|shahi|qila|mughal|architecture|heritage|history|historical|monument|dome|arch|palace|culture|cultural|pakistan|islamabad|faisal|karachi|multan|peshawar|tomb|shrine)\b|لاہور|بادشاہی|مسجد|تاریخ|قلعہ|مینار|مغل|پاکستان/i;
 
+const TOWER_LANDMARK_REGEX = /\b(pisa|leaning\s+tower|eiffel|tower|spire|lighthouse|bell\s+tower|campanile)\b/i;
+
+const TIMELINE_HISTORY_REGEX =
+  /\b(timeline|chronolog|century|centuries|era|history|historical|evolution|decades|milestones|war|dynasty|empire)\b|تاریخ|دور|صدی/i;
+
+const PROMO_AD_REGEX =
+  /\b(ad|advert|advertisement|promo|promotional|commercial|sale|discount|off|offer|shop|store|buy|order|subscribe|cta|call\s+to\s+action|launch\s+reel|product\s+launch|deal|coupon|menu|restaurant|boutique|clinic|delivery|whatsapp|price|rs\.?|pkr|\$)\b|سیل|ڈسکاؤنٹ|آفر|خرید|آرڈر|دکان|بکنگ/i;
+
+const BUSINESS_METRICS_REGEX =
+  /\b(saas|arr|mrr|kpi|revenue|growth|profit|finance|financial|fintech|startup|metric|metrics|chart|bar\s+chart|graph|data|analytics|dashboard|quarterly|q[1-4]|sales|conversion|roi|market\s+share|benchmark|statistics|percent|%)\b/i;
+
+const UNSOLICITED_CTA_REGEX =
+  /\b(click\s+here(\s+to\s+(buy|order|shop|learn|visit))?|visit\s+(the|our)\s+(link|website|site|store)|shop\s+now|buy\s+now|order\s+(now|today)|subscribe\s+(now|today)|sign\s+up\s+(now|today)|limited\s+time\s+offer|get\s+started\s+free|link\s+in\s+bio|www\.[a-z0-9-]+\.[a-z]{2,}|https?:\/\/\S+)\b/gi;
+
+const GENERIC_SAAS_FILLER_REGEX =
+  /\b(brand\s+emblem|deploy\s+now|q4\s+product\s+launch|arr\s+growth|\+312%|saas\s+dashboard|vibemotion\s+studio)\b/i;
+
 export function isMathOrGeometryPrompt(text?: string | null): boolean {
   if (!text) return false;
   return MATH_GEOMETRY_REGEX.test(text);
+}
+
+export function isPromoOrAdPrompt(text?: string | null): boolean {
+  if (!text) return false;
+  return PROMO_AD_REGEX.test(text);
+}
+
+export function isBusinessOrMetricsPrompt(text?: string | null): boolean {
+  if (!text) return false;
+  return PROMO_AD_REGEX.test(text) || BUSINESS_METRICS_REGEX.test(text);
+}
+
+function scrubUnsolicitedCta(text: string): { cleaned: string; changed: boolean } {
+  if (!text) return { cleaned: text, changed: false };
+  const replaced = text
+    .replace(UNSOLICITED_CTA_REGEX, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/[\s·|—–-]+$/g, '')
+    .replace(/^[\s·|—–-]+/g, '')
+    .trim();
+  return { cleaned: replaced, changed: replaced !== text.trim() };
 }
 
 export function containsUrdu(text: string | undefined | null): boolean {
@@ -92,7 +130,167 @@ function synthesizeFallbackFreeformElements(
   accentColor: string
 ): FreeformElement[] {
   const accent = parseHexColor(accentColor) ? accentColor : '#6366F1';
+  const isTower = TOWER_LANDMARK_REGEX.test(contextText);
+  const isTimeline = TIMELINE_HISTORY_REGEX.test(contextText);
   const isHeritage = HERITAGE_ARCHITECTURE_REGEX.test(contextText);
+
+  if (isTower) {
+    // Recognizable tilted multi-tiered tower + vertical plumb-line + lean angle arc
+    return [
+      {
+        id: 'heal-tower-ground',
+        kind: 'line',
+        x: -260,
+        y: 135,
+        x2: 260,
+        y2: 135,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        opacity: 0.6,
+      },
+      {
+        id: 'heal-plumb-line',
+        kind: 'line',
+        x: -10,
+        y: -145,
+        x2: -10,
+        y2: 135,
+        strokeColor: '#38BDF8',
+        strokeWidth: 2,
+        dashed: true,
+        opacity: 0.65,
+      },
+      {
+        id: 'heal-tower-tier1',
+        kind: 'rect',
+        x: -6,
+        y: 88,
+        width: 82,
+        height: 82,
+        rotation: 4,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        fillOpacity: 0.22,
+        opacity: 0.85,
+      },
+      {
+        id: 'heal-tower-tier2',
+        kind: 'rect',
+        x: 0,
+        y: 10,
+        width: 72,
+        height: 76,
+        rotation: 4,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        fillOpacity: 0.2,
+        opacity: 0.85,
+      },
+      {
+        id: 'heal-tower-tier3',
+        kind: 'rect',
+        x: 6,
+        y: -64,
+        width: 62,
+        height: 72,
+        rotation: 4,
+        color: accent,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        fillOpacity: 0.18,
+        opacity: 0.85,
+      },
+      {
+        id: 'heal-tower-belfry',
+        kind: 'rect',
+        x: 11,
+        y: -122,
+        width: 44,
+        height: 44,
+        rotation: 4,
+        color: '#38BDF8',
+        strokeColor: '#38BDF8',
+        strokeWidth: 2,
+        fillOpacity: 0.24,
+        opacity: 0.9,
+      },
+      {
+        id: 'heal-lean-arc',
+        kind: 'arc',
+        x: -10,
+        y: 135,
+        radius: 95,
+        startAngle: 266,
+        endAngle: 274,
+        strokeColor: '#F59E0B',
+        strokeWidth: 3,
+        opacity: 0.9,
+      },
+    ];
+  }
+
+  if (isTimeline && !isHeritage) {
+    // Clean horizontal historical timeline with milestone nodes & directional flow
+    return [
+      {
+        id: 'heal-timeline-axis',
+        kind: 'arrow',
+        x: -290,
+        y: 85,
+        x2: 290,
+        y2: 85,
+        strokeColor: accent,
+        strokeWidth: 2.5,
+        opacity: 0.72,
+      },
+      {
+        id: 'heal-node-1',
+        kind: 'circle',
+        x: -195,
+        y: 85,
+        radius: 10,
+        color: accent,
+        strokeColor: '#F8FAFC',
+        strokeWidth: 2,
+        opacity: 0.9,
+      },
+      {
+        id: 'heal-node-2',
+        kind: 'circle',
+        x: 0,
+        y: 85,
+        radius: 12,
+        color: '#38BDF8',
+        strokeColor: '#F8FAFC',
+        strokeWidth: 2,
+        opacity: 0.95,
+      },
+      {
+        id: 'heal-node-3',
+        kind: 'circle',
+        x: 195,
+        y: 85,
+        radius: 10,
+        color: accent,
+        strokeColor: '#F8FAFC',
+        strokeWidth: 2,
+        opacity: 0.9,
+      },
+      {
+        id: 'heal-frame-grid',
+        kind: 'grid',
+        x: 0,
+        y: 0,
+        width: 740,
+        height: 400,
+        strokeColor: accent,
+        strokeWidth: 1,
+        opacity: 0.12,
+      },
+    ];
+  }
 
   if (isHeritage) {
     // Stylized Mughal / architectural arch silhouette, horizon lines, subtle rings & floating dust particles
@@ -290,6 +488,8 @@ export function runDeterministicQaHeal(
 
   const isPortrait = aspectRatio === '9:16';
   const promptIsMath = isMathOrGeometryPrompt(promptText);
+  const promptIsBusiness = isBusinessOrMetricsPrompt(promptText);
+  const promptIsPromo = isPromoOrAdPrompt(promptText);
 
   const healedScenes = rawScenes.map((scene, sceneIdx) => {
     const dur = Math.max(30, Math.min(900, Math.round(scene.durationInFrames || 150)));
@@ -302,13 +502,59 @@ export function runDeterministicQaHeal(
     const bgLum = relativeLuminance(bgRgb);
     const safeHighContrastFg = bgLum < 0.35 ? '#F8FAFC' : '#090A0F';
 
-    const healedLayers: MotionLayer[] = (scene.layers || []).map((layer) => {
+    // 0. Strip off-topic generic SaaS/business filler widgets when prompt is NOT a business/metrics/promo brief
+    const incomingLayers = Array.isArray(scene.layers) ? scene.layers : [];
+    const filteredLayers = incomingLayers.filter((layer) => {
+      if (promptIsBusiness || !promptText?.trim()) return true;
+      const isOffTopicBusinessWidget =
+        layer.type === 'bar-chart' ||
+        layer.type === 'counter' ||
+        layer.type === 'saas-card' ||
+        (layer.type === 'logo-intro' &&
+          GENERIC_SAAS_FILLER_REGEX.test(`${layer.name || ''} ${layer.props?.text || ''}`));
+      if (isOffTopicBusinessWidget && incomingLayers.length > 1) {
+        healedCount++;
+        const msg = `Scene ${sceneIdx + 1}: Removed off-topic ${layer.type} filler layer "${layer.name}" to keep visuals aligned with prompt`;
+        auditLog.push(msg);
+        sceneNotes.push(msg);
+        return false;
+      }
+      return true;
+    });
+
+    const sourceLayers = filteredLayers.length > 0 ? filteredLayers : incomingLayers;
+
+    const healedLayers: MotionLayer[] = sourceLayers.map((layer) => {
       const nextProps = { ...layer.props };
 
       // Normalize 'story-card' alias to 'editorial-paragraph'
       let normalizedType: LayerType = layer.type;
       if ((layer.type as string) === 'story-card') {
         normalizedType = 'editorial-paragraph';
+      }
+
+      // Scrub unsolicited promotional CTA phrases on non-promo prompts
+      if (!promptIsPromo && promptText?.trim()) {
+        if (nextProps.text) {
+          const tRes = scrubUnsolicitedCta(nextProps.text);
+          if (tRes.changed) {
+            nextProps.text = tRes.cleaned || scene.title || nextProps.text;
+            healedCount++;
+            const msg = `Scene ${sceneIdx + 1}: Removed unsolicited marketing CTA phrase from "${layer.name}"`;
+            auditLog.push(msg);
+            sceneNotes.push(msg);
+          }
+        }
+        if (nextProps.subtext) {
+          const sRes = scrubUnsolicitedCta(nextProps.subtext);
+          if (sRes.changed) {
+            nextProps.subtext = sRes.cleaned;
+            healedCount++;
+            const msg = `Scene ${sceneIdx + 1}: Cleaned unsolicited CTA text in "${layer.name}" subtext`;
+            auditLog.push(msg);
+            sceneNotes.push(msg);
+          }
+        }
       }
 
       const textCombined = `${nextProps.text || ''} ${nextProps.subtext || ''}`;
@@ -516,20 +762,32 @@ export function runDeterministicQaHeal(
       };
     });
 
-    // 7. Synchronized Bottom Kinetic Captions
+    // 7. Synchronized Bottom Kinetic Captions (also scrub unsolicited CTAs on non-promo scenes)
     let captions: SceneCaption[] = Array.isArray(scene.captions)
       ? scene.captions
           .filter((c) => c && typeof c.text === 'string' && c.text.trim().length > 0)
           .map((c, idx) => {
-            const isUrduCap = containsUrdu(c.text) || languageMode === 'ur-rtl';
+            const rawText = c.text.trim();
+            const capCheck = !promptIsPromo && promptText?.trim()
+              ? scrubUnsolicitedCta(rawText)
+              : { cleaned: rawText, changed: false };
+            if (capCheck.changed) {
+              healedCount++;
+            }
+            const cleanText = capCheck.cleaned || scene.title || rawText;
+            const secCheck =
+              c.secondaryText && !promptIsPromo && promptText?.trim()
+                ? scrubUnsolicitedCta(c.secondaryText.trim()).cleaned
+                : c.secondaryText?.trim();
+            const isUrduCap = containsUrdu(cleanText) || languageMode === 'ur-rtl';
             const s = Math.max(0, Math.min(dur - 10, Math.round(Number(c.startFrame) || 0)));
             const e = Math.max(s + 10, Math.min(dur, Math.round(Number(c.endFrame) || dur)));
             return {
               id: c.id || `cap-${sceneIdx}-${idx}`,
               startFrame: s,
               endFrame: e,
-              text: c.text.trim().slice(0, 120),
-              secondaryText: c.secondaryText ? c.secondaryText.trim().slice(0, 110) : undefined,
+              text: cleanText.slice(0, 120),
+              secondaryText: secCheck ? secCheck.slice(0, 110) : undefined,
               direction: isUrduCap ? 'rtl' : c.direction === 'rtl' ? 'rtl' : 'ltr',
             };
           })

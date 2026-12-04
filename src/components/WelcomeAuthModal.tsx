@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowRight, CheckCircle2, Film, Loader2, LogOut, Sparkles, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Loader2, LogOut, Sparkles, X } from 'lucide-react';
+import { formatHumanError } from '../utils/errorFormatter';
+import { VibeMotionLogo } from './VibeMotionLogo';
 
 interface WelcomeAuthModalProps {
   isOpen: boolean;
@@ -69,29 +71,27 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
       onClick={onContinueGuest}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[#12141B]/95 border border-[#262B3B] shadow-[0_28px_80px_rgba(0,0,0,0.75)] overflow-hidden"
+        className="w-full max-w-md rounded-2xl bg-[#11131B]/95 border border-white/12 shadow-[0_28px_80px_rgba(0,0,0,0.75)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Accent Strip */}
-        <div className="h-1 w-full bg-gradient-to-r from-[#6366F1] via-[#A855F7] to-[#10B981]" />
+        <div className="h-1 w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-violet-500" />
 
         <div className="p-6 space-y-5 relative">
           <button
             type="button"
             onClick={onContinueGuest}
             aria-label="Close Welcome Modal"
-            className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
 
           {/* Brand Header */}
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#6366F1] flex items-center justify-center text-white shadow-lg shadow-[#6366F1]/25 shrink-0">
-              <Film className="w-5 h-5" />
-            </div>
+          <div className="flex items-center gap-3.5">
+            <VibeMotionLogo size="lg" />
             <div>
-              <h2 className="text-base font-bold text-white tracking-tight">
+              <h2 className="text-base font-bold tracking-tight bg-gradient-to-r from-indigo-400 via-cyan-300 to-violet-400 bg-clip-text text-transparent">
                 VibeMotion Studio
               </h2>
               <p className="text-xs text-slate-400">
@@ -184,11 +184,15 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                 <span>Continue without Login (Judge / Guest Preview)</span>
               </button>
 
-              {errorMsg && (
-                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300">
-                  {errorMsg}
-                </div>
-              )}
+              {errorMsg && (() => {
+                const fErr = formatHumanError(errorMsg);
+                return (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 space-y-1">
+                    <div className="text-[11px] font-semibold text-rose-200">{fErr.headline}</div>
+                    <div className="text-[10px] font-mono text-slate-400/70">{fErr.technicalCode}</div>
+                  </div>
+                );
+              })()}
 
               <p className="text-[10px] text-center text-slate-500 pt-1">
                 All 3-Agent AI generation, Urdu RTL, multi-track audio &amp; .webm export work immediately in Guest mode.

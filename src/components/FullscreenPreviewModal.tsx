@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Captions, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { renderSceneAtFrame } from '../engine/canvasRenderer';
 import { ASPECT_RATIOS, AspectRatioKey, MotionScene } from '../types/motion';
+import { WheelSlider } from './WheelSlider';
 
 interface FullscreenPreviewModalProps {
   isOpen: boolean;
@@ -183,17 +184,18 @@ export const FullscreenPreviewModal: React.FC<FullscreenPreviewModalProps> = ({
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
           </button>
 
-          {/* Interactive Global Timeline Scrubber */}
+          {/* Interactive Global Timeline Scrubber (Mouse-Wheel Enabled) */}
           <div className="flex-1 flex flex-col gap-1 min-w-0">
-            <input
-              type="range"
+            <WheelSlider
               min={0}
               max={totalProjectFrames}
               step={1}
               value={globalFrame}
-              onChange={(e) => onScrubGlobalFrame(parseInt(e.target.value, 10))}
+              onValueChange={(nextFrame) => onScrubGlobalFrame(Math.round(nextFrame))}
+              glowColor="cyan"
               aria-label="Cinema Preview Global Scrubber"
-              className="w-full accent-[#6366F1] cursor-pointer h-1.5 bg-[#0B0C10] rounded-lg"
+              title="Scrub Cinema Timeline"
+              className="w-full h-1.5 bg-[#0B0D14]"
             />
           </div>
 

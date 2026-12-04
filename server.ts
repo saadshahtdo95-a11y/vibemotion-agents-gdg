@@ -1664,9 +1664,29 @@ async function startServer() {
       };
       emitTrace();
 
+      const isPromoOrAdIntent =
+        /\b(ad|advert|advertisement|promo|promotional|commercial|sale|discount|off|offer|shop|store|buy|order|subscribe|cta|call\s+to\s+action|launch\s+reel|product\s+launch|deal|coupon|menu|restaurant|boutique|clinic|delivery|whatsapp|price|rs\.?|pkr|\$)\b|سیل|ڈسکاؤنٹ|آفر|خرید|آرڈر|دکان|بکنگ/i.test(
+          prompt
+        );
+      const isBusinessOrMetricsIntent =
+        isPromoOrAdIntent ||
+        /\b(saas|arr|mrr|kpi|revenue|growth|profit|finance|financial|fintech|startup|metric|metrics|chart|bar\s+chart|graph|data|analytics|dashboard|quarterly|q[1-4]|sales|conversion|roi|market\s+share|benchmark|statistics|percent|%)\b/i.test(
+          prompt
+        );
+
       const directorSystem = `You are Agent 1 (Creative Director) of VibeMotion Studio.
 Convert the user's raw prompt (which may be English, Urdu, Roman Urdu, or voice-transcribed) into a tight, agency-grade storyboard plan for a 30 FPS 2D motion graphics video (${aspectRatio} aspect ratio).
 ${langDirective}
+STRICT PROMPT-TO-VISUAL SEMANTIC ALIGNMENT:
+- EVERY single scene, headline, subtext, color palette, and visualConcept MUST directly illustrate the exact subject, facts, and tone of the user's prompt.
+- NEVER invent unrelated corporate/SaaS buzzwords, fake KPI stats (like "+312%" or "Q4 ARR"), "Brand Emblem", or generic filler concepts unless the user explicitly requested them.
+- For visualConcept, describe concrete, recognizable subject-specific imagery (e.g. a tilted multi-tiered tower with plumb-line angle diagram for the Leaning Tower of Pisa, a structured chronological timeline with milestones/arrows for historical events, labeled geometric figures for math proofs, or clean conceptual diagrams for explainers).
+STRICT NO UNSOLICITED MARKETING CTA RULE:
+${
+  isPromoOrAdIntent
+    ? '- The user requested a promotional/commercial piece, so a relevant closing call-to-action matching their offer is appropriate on the final scene.'
+    : '- STRICTLY FORBIDDEN: NEVER insert promotional calls-to-action such as "Click here to buy", "Visit the link", "Shop now", "Subscribe today", "Order now", or fake URLs on scene 2, scene 3, or closing scenes! End the final scene with a thoughtful summary, key takeaway insight, or memorable closing visual grounded in the topic.'
+}
 STRICT SCENE COUNT & DURATION RULES:
 - Scene Count: Generate ${targetSceneCountDesc}. ${
         userConstraints.sceneCount
@@ -1677,7 +1697,9 @@ STRICT SCENE COUNT & DURATION RULES:
 ${
   userConstraints.isParagraphRequest
     ? `- PARAGRAPH / EXPLAINER MANDATE: The user asked for an explanation, history, or detailed description. Write a rich, informative, well-structured 3–5 sentence paragraph inside each scene's "subtext" field (NOT a 4-word tagline!) paired with a crisp "headline".`
-    : '- Make Scene 1 an attention-grabbing hook, Scene 2 concrete proof/offer/chart/product highlights, and Scene 3 (if present) a crisp call-to-action.'
+    : isPromoOrAdIntent
+    ? '- Structure the arc naturally: Scene 1 hook, Scene 2 offer/highlights, Scene 3 (if present) relevant closing action.'
+    : '- Structure the arc naturally for the subject: Scene 1 compelling introduction/hook, Scene 2 core explanation/story/visual illustration, Scene 3 (if present) thoughtful synthesis or key takeaway (NO ad CTAs!).'
 }`;
 
       const directorPrompt = isEdit
@@ -1692,7 +1714,7 @@ ${
               : '150 frames (5.0s default)'
           }\nOptional Brand Kit hint: Primary ${
             brandKit?.primaryColor || '#6366F1'
-          }, Accent ${brandKit?.accentColor || '#10B981'}.\nPlan the storyboard with vivid headlines, detailed subtext/paragraphs where requested, data/metric highlights if relevant, and kinetic captions.`;
+          }, Accent ${brandKit?.accentColor || '#10B981'}.\nPlan the storyboard with vivid headlines, detailed subtext/paragraphs where requested, subject-faithful visual concepts, and kinetic captions. Avoid generic SaaS filler or unsolicited ad CTAs.`;
 
       const directorResult = await callStructuredLLM({
         cfg,
@@ -1776,20 +1798,34 @@ ${
       const architectSystem = `You are Agent 2 (Procedural Motion Architect) of VibeMotion Studio.
 ${SYSTEM_DIRECTOR_PROMPT}
 ${langDirective}
-CRITICAL DESIGN RULES:
-1. Build bespoke, non-generic 2D vector compositions with clean matte backgrounds (#0B0C10, #12141B, or subtle dark gradients).
-2. Combine 2 to 3 staggered layers per scene: e.g. a rich "freeform-group" visual backdrop (strictly 4 to 10 concise atomic elements with coordinates/numbers rounded to 1 decimal place — NEVER empty, NEVER bloated!) PLUS a crisp foreground layer ("editorial-paragraph", "kinetic-text", "bar-chart", "counter", "chat-bubbles", or "saas-card").
-3. MULTI-LINE PARAGRAPH / EXPLAINER RULE:
-   - Whenever the user asks to explain, describe, tell history, or write a paragraph (e.g., history of Lahore's Badshahi Mosque, biographies, cultural stories, educational explainers), YOU MUST include an "editorial-paragraph" layer where props.text is the crisp card heading and props.subtext is a rich, informative 3–5 sentence paragraph (40–90 words) — NEVER replace it with a tiny 4-word headline!
-   - Pair the "editorial-paragraph" layer (y: 52, fontSize: 26) with a subtle thematic "freeform-group" background stage behind it (rings, architectural arches/lines, subtle grid, particles — NO math vertex letters!).
-4. FOR EXPLICIT MATH OR GEOMETRY PROOFS ONLY (e.g. parallelograms, Pythagorean theorem proof, triangles, circles, physics vectors):
+CRITICAL PROMPT-TO-VISUAL ALIGNMENT & DESIGN RULES:
+1. Build bespoke, topic-authentic 2D vector compositions with clean matte backgrounds (#0B0C10, #12141B, or subtle dark gradients tuned to the subject's mood).
+2. EVERY layer (headline, editorial-paragraph, freeform-group vector illustration, chart, and palette) MUST directly illustrate the exact subject, facts, and tone of the user's prompt.
+3. STRICTLY NO GENERIC SAAS FILLER OR UNSOLICITED AD CTAs:
+   ${
+     isBusinessOrMetricsIntent
+       ? '- Business/data widgets ("bar-chart", "counter", "saas-card") are allowed ONLY when directly backed by facts/numbers in the prompt and storyboard.'
+       : '- STRICTLY FORBIDDEN for this topic: DO NOT use "bar-chart", "counter" (like "+312%"), "saas-card", deploy buttons, "Brand Emblem", or random unrelated floating circles/rectangles! Use ONLY "freeform-group" (recognizable subject visuals), "kinetic-text", and "editorial-paragraph".'
+   }
+   ${
+     isPromoOrAdIntent
+       ? '- Promotional copy may only reflect the user’s actual offer.'
+       : '- NEVER emit promotional calls-to-action ("Click here to buy", "Visit the link", "Shop now", "Subscribe today", or fake URLs) in any layer or closing scene. End with a thoughtful takeaway or closing visual.'
+   }
+4. Combine 2 to 3 staggered layers per scene: a purposeful, recognizable "freeform-group" illustration (strictly 4 to 10 concise atomic elements with coordinates/numbers rounded to 1 decimal place — NEVER empty, NEVER random meaningless blobs!) PLUS crisp foreground layers ("editorial-paragraph" and/or "kinetic-text"${
+        isBusinessOrMetricsIntent ? ', or "bar-chart"/"counter"/"saas-card" when relevant' : ''
+      }).
+   - Examples of purposeful "freeform-group" artwork: a tilted stacked architectural tower + vertical plumb-line & lean angle arc for the Leaning Tower of Pisa; horizontal milestone rail + dated node circles + directional arrows for a historical timeline; stylized domes/arches for Mughal architecture; labeled polygons + angle arcs for geometry proofs.
+5. MULTI-LINE PARAGRAPH / EXPLAINER RULE:
+   - Whenever the user asks to explain, describe, tell history, or write a paragraph (e.g., history of Lahore's Badshahi Mosque, Leaning Tower of Pisa, biographies, cultural stories, educational explainers), YOU MUST include an "editorial-paragraph" layer where props.text is the crisp card heading and props.subtext is a rich, informative 3–5 sentence paragraph (40–90 words) — NEVER replace it with a tiny 4-word headline!
+   - Pair the "editorial-paragraph" layer (y: 54, fontSize: 26) with a recognizable thematic "freeform-group" visual stage (NO math vertex letters unless math!).
+6. FOR EXPLICIT MATH OR GEOMETRY PROOFS ONLY (e.g. parallelograms, Pythagorean theorem proof, triangles, circles, physics vectors):
    - Construct mathematically accurate vector diagrams inside "freeform-group" using "polygon" with exact vertex "points", "vertexLabels", "line"/"arrow" with parallelTicks/tickMarks, "arc" angle markers, and "math-badge" formulas.
    - FOR ALL NON-MATH SCENES (history, landmarks, culture, business, promos, SaaS): STRICTLY FORBIDDEN to use vertexLabels ("A","B","C","D","E"), parallelTicks, or tickMarks!
-5. For any numeric stats, discounts, ratings, or growth metrics mentioned in the storyboard, synthesize a genuine "bar-chart" or "counter" layer with accurate numbers matching the brief.
-6. Keep foreground content vertically within y: 20..72 so it never collides with bottom kinetic captions.
-7. For Urdu text, ALWAYS set props.textDirection = "rtl" and props.fontFamily = "urdu" and write natural, idiomatic Pakistani Urdu (فصیح اور بامحاورہ اردو).
-8. Use expressive motionCurve presets ("spring", "overshoot", "easeOutExpo") with targetPeak between 1.0 and 1.18 for crisp kinetic motion.
-9. STRICTLY OBEY THE EXACT SCENE COUNT (${effectiveTargetCount}) AND EXACT durationInFrames (${
+7. Keep foreground content vertically within y: 20..72 so it never collides with bottom kinetic captions.
+8. For Urdu text, ALWAYS set props.textDirection = "rtl" and props.fontFamily = "urdu" and write natural, idiomatic Pakistani Urdu (فصیح اور بامحاورہ اردو).
+9. Use expressive motionCurve presets ("spring", "overshoot", "easeOutExpo") with targetPeak between 1.0 and 1.18 for crisp kinetic motion.
+10. STRICTLY OBEY THE EXACT SCENE COUNT (${effectiveTargetCount}) AND EXACT durationInFrames (${
         userConstraints.durationInFrames ?? 'from storyboard'
       })!`;
 

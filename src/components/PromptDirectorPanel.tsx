@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { MOTION_SKILLS, MotionSkillItem } from '../engine/localFallbackGenerator';
 import { PAKISTAN_SME_PRESETS, PakistanSmePreset } from '../data/smePresets';
+import { formatHumanError } from '../utils/errorFormatter';
+import { VibeMotionLogo } from './VibeMotionLogo';
 import {
   AIEngineSettings,
   AgentStepTrace,
@@ -64,6 +66,7 @@ interface PromptDirectorPanelProps {
   onSubmitPrompt: (prompt: string) => Promise<boolean>;
   isGenerating: boolean;
   lastGenerationNote: string | null;
+  generationSuccessMessage?: string | null;
   generationError: string | null;
   onDismissGenerationError: () => void;
   onRetryLastPrompt?: () => void;
@@ -152,6 +155,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   onSubmitPrompt,
   isGenerating,
   lastGenerationNote,
+  generationSuccessMessage,
   generationError,
   onDismissGenerationError,
   onRetryLastPrompt,
@@ -164,6 +168,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
 }) => {
   const [promptText, setPromptText] = useState('');
   const [traceOpen, setTraceOpen] = useState(true);
+  const [genElapsedSec, setGenElapsedSec] = useState<number>(0);
 
   // Hybrid Voice Input State (Web Speech API live + Gemini Flash audio fallback)
   const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
@@ -174,6 +179,19 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const speechCapturedRef = useRef<boolean>(false);
+
+  // Real-time elapsed timer for the interactive AI generation progress bar & slow-network hints
+  useEffect(() => {
+    if (!isGenerating) {
+      return;
+    }
+    const startMs = Date.now();
+    setGenElapsedSec(0);
+    const id = window.setInterval(() => {
+      setGenElapsedSec((Date.now() - startMs) / 1000);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isGenerating]);
 
   // Live elapsed recording timer while mic is active
   useEffect(() => {
@@ -251,9 +269,8 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
         setVoiceModeLabel('No speech detected — try speaking closer to mic');
       }
     } catch (err: unknown) {
-      setVoiceModeLabel(
-        err instanceof Error ? err.message : 'Unable to transcribe audio'
-      );
+      const formatted = formatHumanError(err);
+      setVoiceModeLabel(formatted.headline);
     } finally {
       setVoiceState('idle');
     }
@@ -401,12 +418,38 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
   const hasActiveTrace = agentTrace.some((a) => a.status !== 'idle');
   const activeRailMeta = RAIL_ITEMS.find((item) => item.id === activeTab);
 
+  // Compute animated progress percentage based on active agent stage + smooth elapsed creep
+  const directorStep = agentTrace[0];
+  const architectStep = agentTrace[1];
+  const qaStep = agentTrace[2];
+  const activeStageIndex =
+    qaStep?.status === 'running'
+      ? 2
+      : architectStep?.status === 'running'
+      ? 1
+      : directorStep?.status === 'running'
+      ? 0
+      : qaStep?.status === 'completed' || qaStep?.status === 'healed'
+      ? 3
+      : 0;
+  const progressPercent = isGenerating
+    ? activeStageIndex === 0
+      ? Math.min(34, Math.round(12 + genElapsedSec * 2.2))
+      : activeStageIndex === 1
+      ? Math.min(82, Math.round(42 + genElapsedSec * 1.8))
+      : Math.min(96, Math.round(86 + genElapsedSec * 1.2))
+    : generationSuccessMessage && !generationError
+    ? 100
+    : 0;
+
+  const formattedGenError = generationError ? formatHumanError(generationError) : null;
+
   return (
     <div className="flex h-full shrink-0 select-none">
       {/* Ultra-slim 48px Vertical Icon Rail */}
       <nav
         aria-label="Studio Tool Rail"
-        className="w-12 bg-[#12141B] border-r border-[#1E212B] flex flex-col items-center py-2.5 gap-1.5 shrink-0 z-10"
+        className="w-12 bg-[#11131B] border-r border-white/10 flex flex-col items-center py-3 gap-2 shrink-0 z-10"
       >
         {RAIL_ITEMS.map((item) => {
           const isActive = activeTab === item.id;
@@ -418,21 +461,21 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
               title={item.label}
               aria-label={item.label}
               aria-pressed={isActive}
-              className={`relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
                 isActive
-                  ? 'bg-[#6366F1]/18 text-white border border-[#6366F1]/60'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-[#191C26] border border-transparent'
+                  ? 'bg-gradient-to-br from-indigo-500/25 to-violet-500/20 text-white border border-indigo-400/40 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
               }`}
             >
               {isActive && (
-                <span className="absolute -left-[6px] top-2 bottom-2 w-0.5 rounded-r bg-[#6366F1]" />
+                <span className="absolute -left-[6px] top-2 bottom-2 w-0.5 rounded-r bg-indigo-400" />
               )}
               {item.icon}
               {item.id === 'director' && isGenerating && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#10B981]" />
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-indigo-400 animate-pulse" />
               )}
               {item.id === 'layers' && sceneLayers.length > 0 && (
-                <span className="absolute -bottom-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded bg-[#1E212B] text-[9px] font-mono text-slate-300 flex items-center justify-center tabular-nums">
+                <span className="absolute -bottom-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-md bg-[#1B1F2E] border border-white/10 text-[9px] font-mono text-slate-300 flex items-center justify-center tabular-nums">
                   {sceneLayers.length}
                 </span>
               )}
@@ -441,20 +484,20 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
         })}
       </nav>
 
-      {/* Smoothly Collapsible 300px Sliding Tool Drawer */}
+      {/* Smoothly Collapsible 304px Sliding Tool Drawer */}
       <aside
-        className={`bg-[#12141B] flex flex-col shrink-0 h-full overflow-hidden transition-all duration-200 ease-out ${
+        className={`bg-[#11131B] flex flex-col shrink-0 h-full overflow-hidden transition-all duration-200 ease-out ${
           activeTab
-            ? 'w-[300px] border-r border-[#1E212B] opacity-100'
+            ? 'w-[304px] border-r border-white/10 opacity-100'
             : 'w-0 border-r-0 opacity-0 pointer-events-none'
         }`}
       >
         {activeTab && (
-          <div className="w-[300px] h-full flex flex-col overflow-hidden">
+          <div className="w-[304px] h-full flex flex-col overflow-hidden">
             {/* Drawer Header */}
-            <div className="h-10 px-3.5 border-b border-[#1E212B] flex items-center justify-between shrink-0">
+            <div className="h-11 px-4 border-b border-white/10 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[#6366F1] shrink-0">{activeRailMeta?.icon}</span>
+                <span className="text-indigo-400 shrink-0">{activeRailMeta?.icon}</span>
                 <h2 className="text-xs font-semibold text-slate-100 truncate">
                   {activeRailMeta?.shortTitle}
                 </h2>
@@ -463,25 +506,25 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                 type="button"
                 onClick={() => onSelectTab(null)}
                 title="Collapse Left Drawer (or press Tab for Focus Mode)"
-                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#191C26] transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {/* Scrollable Tab Body */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {/* TAB 1: AI Director & Live Agent Trace */}
               {activeTab === 'director' && (
                 <>
-                  {/* Mode Segmented Control */}
-                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#0B0C10] border border-[#1E212B] rounded-md">
+                  {/* Mode Segmented Control (Indigo/Violet AI family) */}
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-[#0B0D14] border border-white/10 rounded-xl">
                     <button
                       type="button"
                       onClick={() => onPromptModeChange('new-scene')}
-                      className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all whitespace-nowrap truncate cursor-pointer ${
                         promptMode === 'new-scene'
-                          ? 'bg-[#6366F1] text-white'
+                          ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-sm'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -490,9 +533,9 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onPromptModeChange('edit-layer')}
-                      className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all whitespace-nowrap truncate cursor-pointer ${
                         promptMode === 'edit-layer'
-                          ? 'bg-[#6366F1] text-white'
+                          ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-sm'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -502,14 +545,14 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
 
                   {/* Language Mode Selector */}
                   <div>
-                    <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-medium text-slate-400 flex items-center gap-1">
-                        <Globe className="w-3 h-3 text-[#10B981]" />
+                        <Globe className="w-3 h-3 text-emerald-400" />
                         Language &amp; Script Mode
                       </span>
                       <span className="text-[10px] font-mono text-slate-500">2–3 Scenes</span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0B0C10] border border-[#1E212B] rounded-md">
+                    <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D14] border border-white/10 rounded-xl">
                       {(
                         [
                           { id: 'en', label: 'English' },
@@ -521,9 +564,9 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                           key={item.id}
                           type="button"
                           onClick={() => onLanguageModeChange(item.id)}
-                          className={`py-1 px-1.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          className={`py-1 px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                             languageMode === item.id
-                              ? 'bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40'
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35'
                               : 'text-slate-400 hover:text-slate-200 border border-transparent'
                           }`}
                         >
@@ -534,7 +577,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                   </div>
 
                   {promptMode === 'edit-layer' && (
-                    <div className="px-2.5 py-1.5 rounded-md bg-[#0B0C10] border border-[#1E212B] text-[11px] text-slate-300 truncate">
+                    <div className="px-3 py-2 rounded-xl bg-[#0B0D14] border border-white/10 text-[11px] text-slate-300 truncate">
                       Target:{' '}
                       <strong className="text-white font-medium">
                         {selectedLayer ? selectedLayer.name : 'Select a layer first'}
@@ -543,7 +586,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                   )}
 
                   {/* Prompt Form */}
-                  <form onSubmit={handleFormSubmit} className="space-y-2">
+                  <form onSubmit={handleFormSubmit} className="space-y-2.5">
                     <div className="relative">
                       <textarea
                         value={promptText}
@@ -555,9 +598,9 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                             ? 'e.g., Make the curve bouncier, switch accent to emerald, update headline...'
                             : languageMode === 'ur-rtl'
                             ? 'اپنے کاروبار کی آفر اردو یا رومن اردو میں لکھیں یا مائیک سے بولیں...'
-                            : 'Describe a scene, educational proof, or SME promo in English, Urdu, or Roman Urdu...'
+                            : 'Describe a scene, historical story, educational explainer, or promo in English, Urdu, or Roman Urdu...'
                         }
-                        className={`w-full bg-[#0B0C10] border border-[#1E212B] focus:border-[#6366F1] rounded-lg p-2.5 pr-9 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none resize-none select-text ${
+                        className={`w-full bg-[#0B0D14] border border-white/10 focus:border-indigo-400/70 focus:ring-2 focus:ring-indigo-500/20 rounded-2xl p-3 pr-10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none resize-none select-text transition-all ${
                           languageMode === 'ur-rtl' ? 'font-urdu text-right' : 'leading-relaxed'
                         }`}
                       />
@@ -571,12 +614,12 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                             ? 'Stop voice input'
                             : 'Voice prompt (Web Speech Live + Gemini Audio fallback)'
                         }
-                        className={`absolute bottom-2 right-2 p-1.5 rounded-md border transition-colors cursor-pointer ${
+                        className={`absolute bottom-2.5 right-2.5 p-1.5 rounded-xl border transition-all cursor-pointer ${
                           voiceState === 'listening'
-                            ? 'bg-rose-500/20 border-rose-500 text-rose-400'
+                            ? 'bg-rose-500/20 border-rose-400/60 text-rose-300'
                             : voiceState === 'transcribing'
-                            ? 'bg-[#6366F1]/20 border-[#6366F1] text-[#6366F1]'
-                            : 'bg-[#12141B] hover:bg-[#191C26] border-[#1E212B] text-slate-400 hover:text-white'
+                            ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-300'
+                            : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/30 text-indigo-200 hover:text-white'
                         }`}
                       >
                         {voiceState === 'listening' ? (
@@ -590,18 +633,18 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     </div>
 
                     {(voiceModeLabel || voiceState === 'listening') && (
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-300 px-1 py-1 rounded bg-[#0B0C10]/80 border border-[#1E212B]">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-300 px-2.5 py-1.5 rounded-xl bg-[#0B0D14]/90 border border-white/10">
                         <div className="flex items-center gap-1.5 min-w-0">
                           {voiceState === 'listening' ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300 font-semibold shrink-0">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/50 text-rose-300 font-semibold shrink-0">
                               <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
                               REC {Math.floor(recordingSeconds / 60)}:
                               {String(recordingSeconds % 60).padStart(2, '0')}
                             </span>
                           ) : voiceState === 'transcribing' ? (
-                            <Loader2 className="w-3 h-3 text-[#6366F1] animate-spin shrink-0" />
+                            <Loader2 className="w-3 h-3 text-indigo-400 animate-spin shrink-0" />
                           ) : (
-                            <MicOff className="w-3 h-3 text-[#10B981] shrink-0" />
+                            <MicOff className="w-3 h-3 text-emerald-400 shrink-0" />
                           )}
                           <span className="truncate">{voiceModeLabel}</span>
                         </div>
@@ -615,12 +658,12 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                         isGenerating ||
                         (promptMode === 'edit-layer' && !selectedLayer)
                       }
-                      className="w-full py-2 px-3 rounded-md bg-[#6366F1] hover:bg-[#5558E6] disabled:opacity-45 disabled:pointer-events-none text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      className="w-full py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-600 hover:from-indigo-400 hover:via-violet-400 hover:to-indigo-500 disabled:opacity-45 disabled:pointer-events-none text-xs font-semibold text-white flex items-center justify-center gap-2 transition-all shadow-md shadow-indigo-500/20 cursor-pointer"
                     >
                       {isGenerating ? (
                         <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Running 3-Agent Pipeline...</span>
+                          <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                          <span>Building Your Scenes...</span>
                         </>
                       ) : (
                         <>
@@ -635,33 +678,132 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     </button>
                   </form>
 
-                  {/* Explicit Provider Error Banner with Retry & API Key Settings (No Silent Placeholder Slop) */}
-                  {generationError && (
-                    <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/40 text-[11px] text-rose-100 space-y-2">
+                  {/* Interactive Progress Bar + Slow-Network Hints + Success Confirmation Box */}
+                  {(isGenerating || (generationSuccessMessage && !generationError)) && (
+                    <div
+                      className={`p-3 rounded-2xl border space-y-2.5 transition-all ${
+                        isGenerating
+                          ? 'bg-[#0C1020] border-indigo-400/35 shadow-[0_8px_28px_rgba(99,102,241,0.12)]'
+                          : 'bg-[#0C1B18] border-emerald-400/35'
+                      }`}
+                    >
+                      {isGenerating ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <VibeMotionLogo size="xs" pulsing />
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-semibold text-white truncate">
+                                  {activeStageIndex === 0
+                                    ? '1. Creative Director'
+                                    : activeStageIndex === 1
+                                    ? '2. Motion Architect'
+                                    : '3. QA Verifier'}
+                                </div>
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  3-Agent Studio Pipeline
+                                </div>
+                              </div>
+                            </div>
+                            <span className="font-mono text-[11px] text-indigo-300 tabular-nums shrink-0">
+                              {genElapsedSec.toFixed(1)}s
+                            </span>
+                          </div>
+
+                          {/* Sleek Animated Progress Bar */}
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              style={{ width: `${progressPercent}%` }}
+                              className="h-full rounded-full bg-gradient-to-r from-indigo-400 via-cyan-400 to-violet-400 transition-all duration-300 ease-out"
+                            />
+                          </div>
+
+                          {/* Live 3-Step Readout */}
+                          <div className="flex items-center justify-between gap-1 text-[9.5px] font-medium">
+                            {[
+                              { label: '1. Director', idx: 0 },
+                              { label: '2. Architect', idx: 1 },
+                              { label: '3. QA Check', idx: 2 },
+                            ].map((st) => {
+                              const done = activeStageIndex > st.idx;
+                              const active = activeStageIndex === st.idx;
+                              return (
+                                <span
+                                  key={st.label}
+                                  className={`truncate ${
+                                    done
+                                      ? 'text-emerald-400'
+                                      : active
+                                      ? 'text-cyan-300 font-semibold'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  {done ? '✓ ' : ''}
+                                  {st.label}
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          {/* Adaptive Slow-Network / High-Load Hints */}
+                          {genElapsedSec >= 18 ? (
+                            <p className="text-[10.5px] text-amber-200/95 bg-amber-500/10 border border-amber-400/25 rounded-xl px-2.5 py-1.5 leading-snug">
+                              High server load detected — automatically trying a backup Gemini model to complete your scenes...
+                            </p>
+                          ) : genElapsedSec >= 8 ? (
+                            <p className="text-[10.5px] text-cyan-200/90 bg-cyan-500/10 border border-cyan-400/20 rounded-xl px-2.5 py-1.5 leading-snug">
+                              Taking a bit longer than usual — network may be slow or AI servers are busy. Hang tight...
+                            </p>
+                          ) : null}
+                        </>
+                      ) : (
+                        <div className="flex items-start gap-2.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-[11px] font-semibold text-emerald-200 leading-snug">
+                              {generationSuccessMessage}
+                            </p>
+                            {lastGenerationNote && (
+                              <p className="text-[10px] text-emerald-300/75 leading-snug">
+                                {lastGenerationNote}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Human-Friendly Error Card (Plain English first, muted technical code underneath) */}
+                  {formattedGenError && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-400/35 text-[11px] text-rose-100 space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <span className="font-semibold flex items-center gap-1.5 text-rose-300">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          AI Generation Error
+                        <span className="font-semibold flex items-center gap-1.5 text-rose-200 leading-snug">
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{formattedGenError.headline}</span>
                         </span>
                         <button
                           type="button"
                           onClick={onDismissGenerationError}
-                          className="text-rose-300/70 hover:text-rose-100 cursor-pointer"
+                          className="text-rose-300/70 hover:text-rose-100 cursor-pointer shrink-0"
                           aria-label="Dismiss generation error"
                         >
-                          <X className="w-3 h-3" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <p className="text-[10px] text-rose-100/90 leading-relaxed break-words">
-                        {generationError}
+                      <p className="text-[10.5px] text-rose-100/85 leading-relaxed">
+                        {formattedGenError.detail}
                       </p>
-                      <div className="flex items-center gap-1.5 pt-0.5">
+                      <p className="text-[10px] font-mono text-slate-400/70 leading-snug break-words">
+                        {formattedGenError.technicalCode}
+                      </p>
+                      <div className="flex items-center gap-2 pt-1">
                         {onRetryLastPrompt && (
                           <button
                             type="button"
                             onClick={onRetryLastPrompt}
                             disabled={isGenerating}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-[10px] font-semibold transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 disabled:opacity-50 text-white text-[10.5px] font-semibold transition-all cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>Retry</span>
@@ -670,7 +812,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                         <button
                           type="button"
                           onClick={onOpenEngineModal}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0B0C10] hover:bg-[#191C26] border border-[#2A2F3D] text-slate-200 text-[10px] font-medium transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B0D14] hover:bg-white/10 border border-white/10 text-slate-200 text-[10.5px] font-medium transition-colors cursor-pointer"
                         >
                           <KeyRound className="w-3 h-3 text-amber-400" />
                           <span>API Settings</span>
@@ -680,7 +822,7 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                   )}
 
                   {/* Quick Starter Prompts */}
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <span className="text-[10px] font-medium text-slate-500">Quick Briefs</span>
                     {QUICK_PROMPTS.map((sample, i) => (
                       <button
@@ -690,20 +832,20 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                           onLanguageModeChange('en');
                           setPromptText(sample);
                         }}
-                        className="w-full text-left text-[10px] text-slate-400 hover:text-slate-100 bg-[#0B0C10] hover:bg-[#191C26] border border-[#1E212B] rounded-md px-2 py-1.5 truncate transition-colors cursor-pointer"
+                        className="w-full text-left text-[10.5px] text-slate-400 hover:text-slate-100 bg-[#0B0D14] hover:bg-white/5 border border-white/10 rounded-xl px-2.5 py-2 truncate transition-colors cursor-pointer"
                       >
-                        <Send className="w-2.5 h-2.5 inline mr-1.5 text-[#6366F1]" />
+                        <Send className="w-2.5 h-2.5 inline mr-1.5 text-indigo-400" />
                         {sample}
                       </button>
                     ))}
                   </div>
 
                   {/* Collapsible Live Agent Activity Drawer */}
-                  <div className="rounded-lg bg-[#0B0C10] border border-[#1E212B] overflow-hidden">
+                  <div className="rounded-2xl bg-[#0B0D14] border border-white/10 overflow-hidden">
                     <button
                       type="button"
                       onClick={() => setTraceOpen((o) => !o)}
-                      className="w-full px-2.5 py-2 flex items-center justify-between text-left hover:bg-[#161922] transition-colors cursor-pointer"
+                      className="w-full px-3 py-2.5 flex items-center justify-between text-left hover:bg-white/5 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {traceOpen ? (
@@ -812,8 +954,8 @@ export const PromptDirectorPanel: React.FC<PromptDirectorPanelProps> = ({
                     )}
                   </div>
 
-                  {lastGenerationNote && !generationError && (
-                    <div className="text-[11px] text-[#10B981] bg-[#0B0C10] border border-[#1E212B] rounded-md px-2.5 py-1.5 leading-snug">
+                  {lastGenerationNote && !generationError && !generationSuccessMessage && (
+                    <div className="text-[11px] text-emerald-300 bg-[#0B0D14] border border-emerald-400/25 rounded-xl px-3 py-2 leading-snug">
                       {lastGenerationNote}
                     </div>
                   )}

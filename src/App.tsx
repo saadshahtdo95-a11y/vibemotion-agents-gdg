@@ -5,6 +5,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { CheckCircle2, X } from 'lucide-react';
+import { ConnectionStatusBanner } from './components/ConnectionStatusBanner';
 import { FullscreenPreviewModal } from './components/FullscreenPreviewModal';
 import { InspectorAndGraphPanel } from './components/InspectorAndGraphPanel';
 import { InteractiveCanvasViewport } from './components/InteractiveCanvasViewport';
@@ -18,6 +20,7 @@ import {
 } from './components/StudioModals';
 import { TopHeaderBar } from './components/TopHeaderBar';
 import { WelcomeAuthModal } from './components/WelcomeAuthModal';
+import { formatHumanError } from './utils/errorFormatter';
 import {
   INITIAL_BRAND_KIT,
   INITIAL_COLLABORATORS,
@@ -376,13 +379,23 @@ export default function App() {
   const [showCaptions, setShowCaptions] = useState<boolean>(true);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [lastGenerationNote, setLastGenerationNote] = useState<string | null>(null);
+  const [generationSuccessMessage, setGenerationSuccessMessage] = useState<string | null>(null);
+  const [successToast, setSuccessToast] = useState<string | null>(null);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [agentTrace, setAgentTrace] = useState<AgentStepTrace[]>(INITIAL_AGENT_TRACE);
   const [platformDefaultBackend, setPlatformDefaultBackend] =
     useState<RuntimeBackendLabel>('AI Studio Gemini');
   const [liveRuntimeBackend, setLiveRuntimeBackend] = useState<RuntimeBackendLabel | null>(null);
-  const [liveModelName, setLiveModelName] = useState<string>('gemini-3.5-flash-lite');
+  const [liveModelName, setLiveModelName] = useState<string>('gemini-3.1-flash-lite');
+
+  // Offline / Backend Reconnecting Monitor state
+  const [connectionStatus, setConnectionStatus] = useState<'online' | 'reconnecting' | 'restored'>(
+    () => (typeof navigator !== 'undefined' && navigator.onLine === false ? 'reconnecting' : 'online')
+  );
+  const [reconnectReason, setReconnectReason] = useState<string | null>(null);
+  const [reconnectAttempts, setReconnectAttempts] = useState<number>(0);
+  const [isCheckingConnection, setIsCheckingConnection] = useState<boolean>(false);
 
   // Firebase Auth & Cloud Project Persistence state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -447,32 +460,91 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Detect active platform Gemini backend (Vertex AI Cloud Run vs AI Studio Gemini)
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { runtimeBackend?: RuntimeBackendLabel; defaultModel?: string } | null) => {
-        if (!cancelled && data) {
-          if (
-            data.runtimeBackend &&
-            (data.runtimeBackend === 'Vertex AI Cloud Run' ||
-              data.runtimeBackend === 'AI Studio Gemini')
-          ) {
-            setPlatformDefaultBackend(data.runtimeBackend);
-          }
-          if (data.defaultModel) {
-            setLiveModelName(data.defaultModel);
-          }
+  // Shared backend health probe used on startup & during offline/reconnecting checks
+  const checkBackendConnection = useCallback(async (isManual = false) => {
+    if (isManual) setIsCheckingConnection(true);
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 4500);
+      const res = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
+      window.clearTimeout(timeout);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        runtimeBackend?: RuntimeBackendLabel;
+        defaultModel?: string;
+      };
+      if (
+        data.runtimeBackend &&
+        (data.runtimeBackend === 'Vertex AI Cloud Run' ||
+          data.runtimeBackend === 'AI Studio Gemini')
+      ) {
+        setPlatformDefaultBackend(data.runtimeBackend);
+      }
+      if (data.defaultModel) {
+        setLiveModelName(data.defaultModel);
+      }
+      setConnectionStatus((prev) => {
+        if (prev === 'reconnecting') {
+          window.setTimeout(() => {
+            setConnectionStatus((curr) => (curr === 'restored' ? 'online' : curr));
+          }, 3200);
+          return 'restored';
         }
-      })
-      .catch(() => {
-        // Keep default preview label
+        return 'online';
       });
-    return () => {
-      cancelled = true;
-    };
+      setReconnectReason(null);
+      setReconnectAttempts(0);
+      return true;
+    } catch {
+      setReconnectAttempts((n) => n + 1);
+      if (isManual || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        setConnectionStatus('reconnecting');
+      }
+      return false;
+    } finally {
+      if (isManual) setIsCheckingConnection(false);
+    }
   }, []);
+
+  // Detect active platform Gemini backend on mount
+  useEffect(() => {
+    void checkBackendConnection(false);
+  }, [checkBackendConnection]);
+
+  // Listen to browser online/offline events
+  useEffect(() => {
+    const handleOffline = () => {
+      setReconnectReason('Your internet connection dropped — checking automatically every 5s.');
+      setConnectionStatus('reconnecting');
+    };
+    const handleOnline = () => {
+      void checkBackendConnection(true);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [checkBackendConnection]);
+
+  // Automatic 5-second background reconnection loop while disconnected
+  useEffect(() => {
+    if (connectionStatus !== 'reconnecting') return;
+    const id = window.setInterval(() => {
+      void checkBackendConnection(false);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [connectionStatus, checkBackendConnection]);
+
+  // Auto-dismiss emerald success toast after 4.5s
+  useEffect(() => {
+    if (!successToast) return;
+    const timer = window.setTimeout(() => setSuccessToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [successToast]);
 
   // Auto-load shared project from ?project=<id> URL parameter on initial load
   useEffect(() => {
@@ -1656,6 +1728,7 @@ export default function App() {
   const handleSubmitPrompt = async (prompt: string): Promise<boolean> => {
     setIsGenerating(true);
     setLastGenerationNote(null);
+    setGenerationSuccessMessage(null);
     setGenerationError(null);
     setLastFailedPrompt(null);
     setAgentTrace([
@@ -1807,33 +1880,40 @@ export default function App() {
         frameRef.current = cleanLayer.startFrame;
         setCurrentFrame(cleanLayer.startFrame);
         setIsPlaying(true);
+        const msg = 'Success! Updated selected layer — ready to preview & edit.';
+        setGenerationSuccessMessage(msg);
+        setSuccessToast(msg);
         setLastGenerationNote(
           `3-Agent Pipeline updated layer via ${completedPayload.provider || 'AI Engine'}`
         );
       } else if (Array.isArray(completedPayload.scenes) && completedPayload.scenes.length > 0) {
-        const startNumber = scenes.length;
+        // Cleanly replace all previous/default demo scenes so stale Q4/SaaS layers never mix into newly generated projects
         const cleanScenes = completedPayload.scenes.map((sc, i) => {
           const cleaned = sanitizeScene(sc);
-          cleaned.title = `${String(startNumber + i + 1).padStart(2, '0')} · ${cleaned.title}`;
+          const strippedTitle = cleaned.title.replace(/^\d+\s*[·:\-–]\s*/, '').trim() || cleaned.title;
+          cleaned.title = `${String(i + 1).padStart(2, '0')} · ${strippedTitle}`;
           return cleaned;
         });
 
-        const nextAllScenes = [...scenes, ...cleanScenes];
-        scenesRef.current = nextAllScenes;
-        activeSceneIndexRef.current = startNumber;
+        scenesRef.current = cleanScenes;
+        activeSceneIndexRef.current = 0;
         frameRef.current = 0;
 
-        setScenes(nextAllScenes);
-        setActiveSceneIndex(startNumber);
+        setScenes(cleanScenes);
+        setActiveSceneIndex(0);
         setSelectedLayerId(cleanScenes[0]?.layers[0]?.id || null);
         setCurrentFrame(0);
         setAudioResyncToken((t) => t + 1);
         setIsPlaying(true);
-        if (completedPayload.projectTitle && projectTitle === 'Q4 Product Launch Reel') {
-          setProjectTitle(completedPayload.projectTitle.slice(0, 80));
+        if (completedPayload.projectTitle && completedPayload.projectTitle.trim()) {
+          setProjectTitle(completedPayload.projectTitle.trim().slice(0, 80));
         }
+        const countLabel = cleanScenes.length === 1 ? '1 scene' : `${cleanScenes.length} scenes`;
+        const successMsg = `Success! Created ${countLabel} — ready to preview & edit.`;
+        setGenerationSuccessMessage(successMsg);
+        setSuccessToast(successMsg);
         setLastGenerationNote(
-          `3-Agent Pipeline generated ${cleanScenes.length} QA-verified scenes via ${
+          `3-Agent Pipeline generated ${countLabel} via ${
             completedPayload.provider || 'AI Engine'
           }`
         );
@@ -1842,8 +1922,13 @@ export default function App() {
       }
       return true;
     } catch (err: unknown) {
-      // NO SILENT OFFLINE SLOP: Show exact provider error + Retry button and leave timeline clean!
+      // NO SILENT OFFLINE SLOP: Show exact human-friendly error + Retry button and leave timeline clean!
       const errMsg = err instanceof Error ? err.message : 'AI provider request failed';
+      const formatted = formatHumanError(err);
+      if (formatted.isConnectionError) {
+        setReconnectReason(formatted.headline);
+        setConnectionStatus('reconnecting');
+      }
       setGenerationError(errMsg);
       setLastFailedPrompt(prompt);
       setAgentTrace((prev) => {
@@ -1854,8 +1939,11 @@ export default function App() {
             ? {
                 ...step,
                 status: 'error',
-                summary: errMsg,
-                decisions: ['No placeholder scenes inserted — check API key/quota or click Retry.'],
+                summary: formatted.headline,
+                decisions: [
+                  formatted.technicalCode,
+                  'No placeholder scenes inserted — check connection/settings or click Retry.',
+                ],
               }
             : step
         );
@@ -1915,6 +2003,7 @@ export default function App() {
           onSubmitPrompt={handleSubmitPrompt}
           isGenerating={isGenerating}
           lastGenerationNote={lastGenerationNote}
+          generationSuccessMessage={generationSuccessMessage}
           generationError={generationError}
           onDismissGenerationError={() => setGenerationError(null)}
           onRetryLastPrompt={
@@ -2133,6 +2222,35 @@ export default function App() {
         showCaptions={showCaptions}
         onToggleCaptions={() => setShowCaptions((c) => !c)}
       />
+
+      {/* Interactive Offline / Reconnecting Monitor Banner */}
+      <ConnectionStatusBanner
+        status={connectionStatus}
+        attemptCount={reconnectAttempts}
+        isChecking={isCheckingConnection}
+        reason={reconnectReason}
+        onReconnectNow={() => void checkBackendConnection(true)}
+      />
+
+      {/* Brief Emerald Success Toast after AI Generation */}
+      {successToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 right-6 z-50 max-w-md px-4 py-3 rounded-2xl bg-[#0D1A18]/95 border border-emerald-400/40 shadow-[0_18px_50px_rgba(0,0,0,0.65)] backdrop-blur-md flex items-center gap-2.5 text-xs text-emerald-100 select-none"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="font-medium leading-snug">{successToast}</span>
+          <button
+            type="button"
+            onClick={() => setSuccessToast(null)}
+            aria-label="Dismiss notification"
+            className="ml-1 p-1 rounded-lg text-emerald-300/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Welcome / Google Sign-In Modal with One-Click Judge Bypass */}
       <WelcomeAuthModal
